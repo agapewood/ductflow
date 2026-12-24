@@ -22,6 +22,10 @@ velocity and the fan operating point.
 
 ## Run it
 
+> **On Windows and not a developer?** Open **[`WINDOWS-README.txt`](WINDOWS-README.txt)**
+> and follow it — it walks you through it with double-clicks only (run
+> `DuctFlow - Setup.bat` once, then `DuctFlow - Start.bat` to open it).
+
 **Requirements:** [Node.js](https://nodejs.org) **20.6 or newer** (LTS 20/22 are fine) and
 npm, which ships with Node. No Python, no database, no backend — the solver runs in the
 browser.
