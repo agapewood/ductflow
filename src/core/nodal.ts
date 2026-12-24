@@ -791,10 +791,21 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
     const pathLoss = best.get(n.id);
     if (pathLoss === undefined) continue;
     const here = (mouthByEdge.get(n.id) ?? 0) + (exitByEdge.get(n.id) ?? 0);
-    // the opposite end contributes its entrance/exit unless it is the same node
-    const otherMouth = [...mouthByEdge.entries()].find(([id]) => id !== n.id)?.[1] ?? 0;
-    const otherExit = [...exitByEdge.entries()].find(([id]) => id !== n.id)?.[1] ?? 0;
-    maxPathReq = Math.max(maxPathReq, here + otherMouth + otherExit + suctionLoss + pathLoss);
+    // The far end of the path is the SINGLE exhaust outlet (exhaust) or the intake
+    // (supply). Pair each with the worst opposite terminal on a real path, not an
+    // arbitrary first entry: the fan must satisfy the worst mouth AND the worst
+    // discharge independently, so take the max of each set rather than whichever
+    // map entry happened to come first. (An arbitrary find() mispriced a
+    // multi-pickup exhaust rig's requiredSp.)
+    const otherMouth = mouthByEdge.size ? Math.max(...mouthByEdge.values()) : 0;
+    const otherExit = exitByEdge.size ? Math.max(...exitByEdge.values()) : 0;
+    // don't double-count a terminal that is this very node
+    const pairsOwnMouth = mouthByEdge.has(n.id);
+    const pairsOwnExit = exitByEdge.has(n.id);
+    maxPathReq = Math.max(
+      maxPathReq,
+      here + (pairsOwnMouth ? 0 : otherMouth) + (pairsOwnExit ? 0 : otherExit) + suctionLoss + pathLoss
+    );
   }
 
   const fanRise = edgesOut.reduce((s, e) => (e.rise > 0 ? s + e.rise : s), 0);

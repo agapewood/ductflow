@@ -164,7 +164,7 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
       const isLast = i === chain.length - 1;
       // reverse THIS part's edges? (see reverseEdge: branches always, trunk only
       // before the fan)
-      const rev = reverseEdge(idxBase === 0 ? i : firstSourceIdx, isBranch);
+      const rev = reverseEdge(i, isBranch);
 
       if (part.type === 'tee' || part.type === 'wye') {
         hasTee = true;
