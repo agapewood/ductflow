@@ -98,5 +98,25 @@ function solve(parts: Part[]) {
     !n.warnings.some((w) => w.includes('balancing damper')), n.warnings.filter((w) => w.includes('damper')).join('; ') || 'none');
 }
 
+// ---- 5. REAL branch chain: length matters, sealed cap = zero ---------------
+{
+  const run = (extra: any) => {
+    const parts = [
+      FAN(12, 800),
+      P({ type: 'tee', diameter: 12, branchDiameter: 6, split: 0.3, branchLength: 18, branchAngle: 90, ...extra }),
+      S(12, 24),
+    ];
+    const n = solveNodal(parts, AIR);
+    const br = n.edges.find((e) => e.teeLeg === 'branch' && e.teeOwner)!;
+    return { n, q: Math.abs(br.q) };
+  };
+  const short = run({ branch: [P({ type: 'straight', diameter: 6, length: 60 })], branchEnd: 'open' });
+  const long = run({ branch: [P({ type: 'straight', diameter: 6, length: 600 })], branchEnd: 'open' });
+  check('real branch chain converges', short.n.converged && long.n.converged, `short=${short.n.converged} long=${long.n.converged}`);
+  check('longer real branch carries less', long.q < short.q, `60in=${short.q.toFixed(0)} 600in=${long.q.toFixed(0)}`);
+  const sealed = run({ branch: [P({ type: 'cap', diameter: 6, holeDiameter: 0 })], branchEnd: 'cap' });
+  check('sealed-cap branch carries zero', Math.abs(sealed.q) < 0.01 && sealed.n.converged, `q=${sealed.q.toFixed(3)} conv=${sealed.n.converged}`);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

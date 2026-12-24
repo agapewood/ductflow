@@ -136,28 +136,57 @@ export function buildTopology(parts: Part[]): Topology {
         teeOwner: tee.id,
       });
 
-      // branch port: a leg out to its own open discharge
-      const branchEnd = mkNode(`${tee.name} branch discharge`, true);
-      const branchPart: Part = {
-        id: `${tee.id}-branch`,
-        name: `${tee.name} branch leg`,
-        roll: 0,
-        type: 'straight',
-        diameter: db,
-        length: Math.max(1, tee.branchLength),
-      };
-      (branchPart as any).__synthetic = true;
-      (branchPart as any).__syntheticK = kBranchOwn;
-      edges.push({
-        index: -1,
-        part: branchPart,
-        from: teeNode.id,
-        to: branchEnd.id,
-        openIn: false,
-        openOut: true,
-        teeLeg: 'branch',
-        teeOwner: tee.id,
-      });
+      // branch port. If the tee carries a REAL branch run (`tee.branch`), build it
+      // as a chain of real edges ending at the declared termination; else fall back
+      // to the legacy synthetic stub (one straight to an open discharge).
+      const brParts = (tee.branch as Part[] | undefined) ?? [];
+      if (brParts.length > 0) {
+        const endKind = tee.branchEnd ?? 'open';
+        let bcur = teeNode;
+        brParts.forEach((bp, bi) => {
+          const last = bi === brParts.length - 1;
+          const isCap = bp.type === 'cap';
+          const bnext = mkNode(`${bp.name} ${isCap ? 'cap' : 'outlet'}`,
+            last ? (endKind === 'open' && !isCap) : false);
+          if (last && endKind === 'open' && !isCap) {
+            // open discharge node
+          }
+          edges.push({
+            index: -(1000 + bi), // synthetic index space for branch parts
+            part: bp,
+            from: bcur.id,
+            to: bnext.id,
+            openIn: false,
+            openOut: last && endKind === 'open' && !isCap,
+            teeLeg: bi === 0 ? 'branch' : undefined,
+            teeOwner: tee.id,
+          });
+          bcur = bnext;
+        });
+      } else {
+        // legacy stub: a short straight of branchLength to an open discharge
+        const branchEndNode = mkNode(`${tee.name} branch discharge`, true);
+        const branchPart: Part = {
+          id: `${tee.id}-branch`,
+          name: `${tee.name} branch leg`,
+          roll: 0,
+          type: 'straight',
+          diameter: db,
+          length: Math.max(1, tee.branchLength),
+        };
+        (branchPart as any).__synthetic = true;
+        (branchPart as any).__syntheticK = kBranchOwn;
+        edges.push({
+          index: -1,
+          part: branchPart,
+          from: teeNode.id,
+          to: branchEndNode.id,
+          openIn: false,
+          openOut: true,
+          teeLeg: 'branch',
+          teeOwner: tee.id,
+        });
+      }
 
       // the main line continues from the through node — but if this is the last
       // part, the through node is the open discharge.

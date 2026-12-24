@@ -114,6 +114,9 @@ export interface ConePart extends PartBase {
  *          │
  *          ▼ branch
  */
+/** How a branch run terminates. 'open' = free discharge to room; 'cap' = sealed. */
+export type BranchEnd = 'open' | 'cap';
+
 export interface TeePart extends PartBase {
   type: 'tee';
   /** main-line (through) bore */
@@ -121,16 +124,23 @@ export interface TeePart extends PartBase {
   /** branch bore */
   branchDiameter: number;
   /**
-   * NOMINAL branch flow fraction, 0..1. This is only an initial guess used to
-   * look up the tee K on the first solve; the solver then reports the NATURAL
-   * split the resistances actually produce and re-reads K there. It does NOT
-   * force the split — add a real Damper on a leg to change it.
+   * NOMINAL branch flow fraction, 0..1. Only an initial guess for the tee K; the
+   * solver reports the NATURAL split. Does NOT force the split.
    */
   split: number;
-  /** branch length to its own open discharge (inches), acts as a short leg */
+  /** fallback branch length (inches) when `branch` is not supplied */
   branchLength: number;
   /** angle between the branch and the through line, degrees */
   branchAngle: number;
+  /**
+   * Optional REAL branch run: an ordered list of fittings off the tee's branch
+   * port, ending at `branchEnd`. When present this REPLACES the default stub, so
+   * the branch can be a real duct (straights, elbows, cones, dampers) to a known
+   * termination. Its first fitting's inlet diameter should be `branchDiameter`.
+   */
+  branch?: Part[];
+  /** how the branch run terminates (default 'open' if branch present) */
+  branchEnd?: BranchEnd;
 }
 
 /**
@@ -143,12 +153,16 @@ export interface WyePart extends PartBase {
   type: 'wye';
   diameter: number;
   branchDiameter: number;
-  /** volumetric share leaving through the branch, 0..1 (target) */
+  /** volumetric share leaving through the branch, 0..1 (nominal target) */
   split: number;
-  /** branch length to its own open discharge (inches) */
+  /** fallback branch length when `branch` is not supplied */
   branchLength: number;
   /** angle between the branch and the main line, degrees (e.g. 30, 45) */
   branchAngle: number;
+  /** optional REAL branch run (see TeePart.branch) */
+  branch?: Part[];
+  /** how the branch run terminates (default 'open' if branch present) */
+  branchEnd?: BranchEnd;
 }
 
 export interface FanPart extends PartBase {

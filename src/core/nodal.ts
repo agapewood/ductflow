@@ -417,7 +417,16 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
 
   // nodes
   const openSet = new Set(topo.nodes.filter((n) => n.open).map((n) => n.id));
-  const freeIds = topo.nodes.filter((n) => !n.open).map((n) => n.id);
+  // A node is a real pressure unknown unless it's open OR it's a dead-end whose
+  // only incident edge is a sealed cap (no flow through it → its static is free
+  // and would leave the system underdetermined). Exclude those from the solve.
+  const freeIds = topo.nodes
+    .filter((n) => !n.open)
+    .filter((n) => {
+      const inc = edges.map((e, i) => ({ e, i })).filter(({ e }) => e.from === n.id || e.to === n.id);
+      return !(inc.length > 0 && inc.every(({ i }) => sealed[i]));
+    })
+    .map((n) => n.id);
   const p = new Map<number, number>();
   for (const n of topo.nodes) p.set(n.id, 0);
 
