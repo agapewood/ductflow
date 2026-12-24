@@ -3,7 +3,7 @@ import Viewport from './viewer/Viewport';
 import Palette from './ui/Palette';
 import Inspector from './ui/Inspector';
 import Results from './ui/Results';
-import { DONATE_URL, Splash, shouldShowSplash } from './ui/Splash';
+import { Splash, shouldShowSplash } from './ui/Splash';
 import { useStore } from './core/store';
 import type { PressureUnit } from './core/store';
 import { chainLength, placeParts } from './core/network';
@@ -100,15 +100,6 @@ export default function App() {
         <button className="ghost" onClick={() => setShowSplash(true)} title="About this program">
           About
         </button>
-        <a
-          className="ghost donate-link"
-          href={DONATE_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Support development — buymeacoffee.com/agapewood"
-        >
-          ☕
-        </a>
         <button className="ghost" onClick={saveRun} title="Download this run as JSON">
           Save
         </button>

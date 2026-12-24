@@ -3,16 +3,14 @@ import { useEffect, useState } from 'react';
 /**
  * First-run splash. Shows once per browser (remembered in localStorage), auto-
  * dismisses after a few seconds, and can be closed early or reopened from the
- * header. It states plainly what the tool is and is not, credits the models that
- * built it, and offers an optional donation link.
+ * header. It states plainly what the tool is and is not, and credits the models
+ * that built it.
  *
  * The copy is deliberately blunt about the limits: this is a theoretical /
  * feasibility aid, not a replacement for commercial design software.
  */
 const SEEN_KEY = 'ductflow.splash.v1';
 const AUTO_CLOSE_MS = 6000;
-
-export const DONATE_URL = 'https://buymeacoffee.com/agapewood';
 
 export function shouldShowSplash(): boolean {
   try {
@@ -96,20 +94,9 @@ export function Splash({ onClose }: { onClose: () => void }) {
           </p>
         </div>
 
-        <p>
-          The software is <b>free to use for anyone</b>. I will not turn down a donation to
-          help keep the tokens coming.
-        </p>
+        <p>The software is <b>free to use for anyone</b>. Enjoy.</p>
 
         <div className="splash-actions">
-          <a
-            className="splash-donate"
-            href={DONATE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            ☕ Buy me a coffee
-          </a>
           <button className="splash-go" onClick={close}>
             Got it — let's build
           </button>

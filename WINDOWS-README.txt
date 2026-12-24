@@ -112,6 +112,4 @@ Delete the DuctFlow folder. Nothing was installed anywhere else on your computer
 
 This is free to use. It is a **concept and feasibility tool** — not a replacement
 for commercial engineering software. It will give you a good idea of whether an
-airflow design is roughly right before you build it. If it saved you time and you'd
-like to help keep it going, there's a coffee link inside the program. No obligation
-at all.
+airflow design is roughly right before you build it.

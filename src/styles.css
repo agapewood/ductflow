@@ -494,18 +494,9 @@ input[type="range"]::-moz-range-thumb {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   margin-top: 16px;
 }
-.splash-donate {
-  display: inline-flex; align-items: center; gap: 7px;
-  padding: 9px 16px; border-radius: 9px; text-decoration: none;
-  background: #ffdd00; color: #1a1200; font-weight: 700;
-  border: 1px solid #e6c800;
-}
-.splash-donate:hover { filter: brightness(1.05); }
 .splash-go {
   padding: 9px 18px; border-radius: 9px; font-weight: 600;
   background: var(--accent); color: #04101d; border: 1px solid var(--accent2);
 }
 .splash-go:hover { filter: brightness(1.08); }
 .splash-foot { color: var(--muted); font-size: 10.5px; margin-top: 10px; }
-
-.donate-link { text-decoration: none; }
