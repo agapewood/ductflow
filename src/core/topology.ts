@@ -136,28 +136,77 @@ export function buildTopology(parts: Part[]): Topology {
         teeOwner: tee.id,
       });
 
-      // branch port: a leg out to its own open discharge
-      const branchEnd = mkNode(`${tee.name} branch discharge`, true);
-      const branchPart: Part = {
-        id: `${tee.id}-branch`,
-        name: `${tee.name} branch leg`,
-        roll: 0,
-        type: 'straight',
-        diameter: db,
-        length: Math.max(1, tee.branchLength),
-      };
-      (branchPart as any).__synthetic = true;
-      (branchPart as any).__syntheticK = kBranchOwn;
-      edges.push({
-        index: -1,
-        part: branchPart,
-        from: teeNode.id,
-        to: branchEnd.id,
-        openIn: false,
-        openOut: true,
-        teeLeg: 'branch',
-        teeOwner: tee.id,
-      });
+      // branch port. If the tee carries a REAL branch run (`tee.branch`), build it
+      // as a chain of real edges ending at the declared termination; else fall back
+      // to the legacy synthetic stub (one straight to an open discharge).
+      const brParts = (tee.branch as Part[] | undefined) ?? [];
+      if (brParts.length > 0) {
+        const endKind = tee.branchEnd ?? 'open';
+        // FIRST insert a dedicated tee-branch-loss stub carrying the tee's own K,
+        // so the user's first branch fitting keeps ITS OWN loss coefficient (Grok:
+        // painting the tee K onto the first user fitting clobbers e.g. an elbow K).
+        const teeStubNode = mkNode(`${tee.name} branch tee`, false);
+        const teeStubPart: Part = {
+          id: `${tee.id}-branchstub`,
+          name: `${tee.name} branch (tee)`,
+          roll: 0,
+          type: 'straight',
+          diameter: db,
+          length: Math.max(1, dc * 0.4),
+        };
+        (teeStubPart as any).__synthetic = true;
+        (teeStubPart as any).__syntheticK = kBranchOwn;
+        edges.push({
+          index: -1,
+          part: teeStubPart,
+          from: teeNode.id,
+          to: teeStubNode.id,
+          openIn: false,
+          openOut: false,
+          teeLeg: 'branch',
+          teeOwner: tee.id,
+        });
+        let bcur = teeStubNode;
+        brParts.forEach((bp, bi) => {
+          const last = bi === brParts.length - 1;
+          const isCap = bp.type === 'cap';
+          const bnext = mkNode(`${bp.name} ${isCap ? 'cap' : 'outlet'}`,
+            last ? (endKind === 'open' && !isCap) : false);
+          edges.push({
+            index: -(1000 + bi), // synthetic index space for branch parts
+            part: bp,
+            from: bcur.id,
+            to: bnext.id,
+            openIn: false,
+            openOut: last && endKind === 'open' && !isCap,
+            // no teeLeg here: these are the user's real fittings with their own K
+          });
+          bcur = bnext;
+        });
+      } else {
+        // legacy stub: a short straight of branchLength to an open discharge
+        const branchEndNode = mkNode(`${tee.name} branch discharge`, true);
+        const branchPart: Part = {
+          id: `${tee.id}-branch`,
+          name: `${tee.name} branch leg`,
+          roll: 0,
+          type: 'straight',
+          diameter: db,
+          length: Math.max(1, tee.branchLength),
+        };
+        (branchPart as any).__synthetic = true;
+        (branchPart as any).__syntheticK = kBranchOwn;
+        edges.push({
+          index: -1,
+          part: branchPart,
+          from: teeNode.id,
+          to: branchEndNode.id,
+          openIn: false,
+          openOut: true,
+          teeLeg: 'branch',
+          teeOwner: tee.id,
+        });
+      }
 
       // the main line continues from the through node — but if this is the last
       // part, the through node is the open discharge.

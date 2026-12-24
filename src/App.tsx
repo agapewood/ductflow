@@ -52,7 +52,7 @@ export default function App() {
   }, [parts, air]);
 
   const saveRun = () => {
-    const data = JSON.stringify({ version: 1, startDir, anchorId, parts, air }, null, 2);
+    const data = JSON.stringify({ version: 2, startDir, anchorId, parts, air }, null, 2);
     const blob = new Blob([data], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

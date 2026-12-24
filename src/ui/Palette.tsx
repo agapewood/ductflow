@@ -95,23 +95,45 @@ export default function Palette() {
   const insertAfter = useStore((s) => s.insertAfter);
   const selectedId = useStore((s) => s.selectedId);
   const hasParts = useStore((s) => s.parts.length > 0);
+  const branchTargetId = useStore((s) => s.branchTargetId);
+  const setBranchTarget = useStore((s) => s.setBranchTarget);
+  const parts = useStore((s) => s.parts);
   const [mode, setMode] = useState<'end' | 'after'>('end');
+
+  const branchTee = branchTargetId ? parts.find((p) => p.id === branchTargetId) : undefined;
 
   const place = (type: PartType) => {
     if (mode === 'after' && selectedId) insertAfter(selectedId, type);
     else add(type);
   };
 
-  const Btn = ({ type, label, sub }: { type: PartType; label: string; sub: string }) => (
-    <button className="part-btn" onClick={() => place(type)} title={`${label} — ${sub}`}>
-      <span className="part-icon">{ICONS[type]}</span>
-      <span className="part-text">
-        <strong>{label}</strong>
-        <small>{sub}</small>
-      </span>
-      <span className="plus">+</span>
-    </button>
-  );
+  const Btn = ({ type, label, sub }: { type: PartType; label: string; sub: string }) => {
+    const isSourceType = type === 'axial' || type === 'centrifugal' || type === 'pressure';
+    const mainHasSource = parts.some((p) => p.type === 'axial' || p.type === 'centrifugal' || p.type === 'pressure');
+    // Block what the solver cannot represent (Grok UI refusals):
+    //  - a second source (main run or branch): the solver doesn't solve multi-source
+    //  - a nested tee/wye on a branch (recursion not implemented)
+    //  - a tee/wye as the very first part (open inlet has no edge into it)
+    const blocked =
+      (isSourceType && (branchTee ? true : mainHasSource))
+      || (branchTee && (type === 'tee' || type === 'wye'))
+      || (!branchTee && (type === 'tee' || type === 'wye') && parts.length === 0);
+    return (
+      <button
+        className="part-btn"
+        onClick={() => place(type)}
+        disabled={!!blocked}
+        title={blocked ? 'Not supported on a branch in this version' : `${label} — ${sub}`}
+      >
+        <span className="part-icon">{ICONS[type]}</span>
+        <span className="part-text">
+          <strong>{label}</strong>
+          <small>{blocked ? 'not on a branch' : sub}</small>
+        </span>
+        <span className="plus">+</span>
+      </button>
+    );
+  };
 
   return (
     <div className="panel palette">
@@ -130,6 +152,13 @@ export default function Palette() {
           </button>
         </div>
       </div>
+
+      {branchTee && (
+        <div className="add-context">
+          Adding to <strong>{branchTee.name} branch</strong>
+          <button className="linkish" onClick={() => setBranchTarget(null)}>main run</button>
+        </div>
+      )}
 
       <h4 className="group-title">Source</h4>
       <div className="part-list">
@@ -183,6 +212,10 @@ function ChainList() {
   const move = useStore((s) => s.move);
   const reorder = useStore((s) => s.reorder);
   const anchorId = useStore((s) => s.anchorId);
+  const branchTargetId = useStore((s) => s.branchTargetId);
+  const setBranchTarget = useStore((s) => s.setBranchTarget);
+  const setBranchEnd = useStore((s) => s.setBranchEnd);
+  const removeBranchPart = useStore((s) => s.removeBranchPart);
   const [open, setOpen] = useState(true);
   const [dragId, setDragId] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ index: number; before: boolean } | null>(null);
@@ -196,7 +229,7 @@ function ChainList() {
     let active = false;
 
     const targetAt = (y: number) => {
-      const rows = Array.from(listRef.current?.querySelectorAll('li') ?? []);
+      const rows = Array.from(listRef.current?.querySelectorAll('li.chain-group > .chain-row') ?? []);
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i].getBoundingClientRect();
         if (y >= r.top && y <= r.bottom) {
@@ -245,61 +278,78 @@ function ChainList() {
       </button>
       {open && (
         <ol className="chain-list" ref={listRef}>
-          {parts.map((p, i) => (
-            <li
-              key={p.id}
-              onPointerDown={(e) => beginDrag(e, p.id)}
-              className={[
-                p.id === selectedId ? 'sel' : '',
-                dragId === p.id ? 'dragging' : '',
-                drop?.index === i ? (drop.before ? 'drop-before' : 'drop-after') : '',
-              ]
-                .filter(Boolean)
-                .join(' ')}
-              onClick={() => select(p.id)}
-            >
-              <span className="grip" title="Drag to reorder">
-                ⠿
-              </span>
-              <span className="idx">{i}</span>
-              <span className="cname">
-                <strong>
-                  {anchorId === p.id && <span className="pinmark" title="Pinned in space">📌 </span>}
-                  {p.name}
-                </strong>
-                <small>{partTypeLabel(p)}</small>
-              </span>
-              <span className="cbtns">
-                <button
-                  title="Move earlier"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    move(p.id, -1);
-                  }}
+          {parts.map((p, i) => {
+            const isJunction = p.type === 'tee' || p.type === 'wye';
+            const br: any[] = isJunction ? ((p as any).branch ?? []) : [];
+            const end = (p as any).branchEnd ?? 'open';
+            return (
+              <li key={p.id} className="chain-group">
+                <div
+                  onPointerDown={(e) => beginDrag(e, p.id)}
+                  className={[
+                    'chain-row',
+                    p.id === selectedId ? 'sel' : '',
+                    dragId === p.id ? 'dragging' : '',
+                    drop?.index === i ? (drop.before ? 'drop-before' : 'drop-after') : '',
+                  ].filter(Boolean).join(' ')}
+                  onClick={() => select(p.id)}
                 >
-                  ↑
-                </button>
-                <button
-                  title="Move later"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    move(p.id, 1);
-                  }}
-                >
-                  ↓
-                </button>
-                <button
-                  title="Delete"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    remove(p.id);
-                  }}
-                >
-                  ×
-                </button>
-              </span>
-            </li>
-          ))}
+                  <span className="grip" title="Drag to reorder">⠿</span>
+                  <span className="idx">{i}</span>
+                  <span className="cname">
+                    <strong>
+                      {anchorId === p.id && <span className="pinmark" title="Pinned in space">📌 </span>}
+                      {p.name}
+                    </strong>
+                    <small>{partTypeLabel(p)}</small>
+                  </span>
+                  <span className="cbtns">
+                    <button title="Move earlier" onClick={(e) => { e.stopPropagation(); move(p.id, -1); }}>↑</button>
+                    <button title="Move later" onClick={(e) => { e.stopPropagation(); move(p.id, 1); }}>↓</button>
+                    <button title="Delete" onClick={(e) => { e.stopPropagation(); remove(p.id); }}>×</button>
+                  </span>
+                </div>
+
+                {isJunction && (
+                  <div className="branch-block">
+                    <div
+                      className={`branch-head ${branchTargetId === p.id ? 'target' : ''}`}
+                      onClick={() => { setBranchTarget(p.id); select(p.id); }}
+                      title="Select to add fittings to this branch"
+                    >
+                      <span>↳ branch{branchTargetId === p.id ? ' · adding here' : ''}</span>
+                      <select
+                        value={end}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setBranchEnd(p.id, e.target.value as 'open' | 'cap')}
+                      >
+                        <option value="open">open to room</option>
+                        <option value="cap">sealed cap</option>
+                      </select>
+                    </div>
+                    {br.length === 0 ? (
+                      <div className="branch-empty">stub {Math.round((p as any).branchLength)}″ (add a fitting to build a real branch)</div>
+                    ) : (
+                      <ol className="branch-list">
+                        {br.map((bp, bi) => (
+                          <li key={bp.id} className="branch-row" onClick={() => { setBranchTarget(p.id); select(bp.id); }}>
+                            <span className="idx">{bi}</span>
+                            <span className="cname">
+                              <strong>{bp.name}</strong>
+                              <small>{partTypeLabel(bp)}</small>
+                            </span>
+                            <span className="cbtns">
+                              <button title="Remove from branch" onClick={(e) => { e.stopPropagation(); removeBranchPart(p.id, bp.id); }}>×</button>
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ol>
       )}
     </div>

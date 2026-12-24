@@ -41,6 +41,12 @@ interface Store {
   startDir: AxisDir;
   /** part id pinned in space; everything else is placed relative to it */
   anchorId: string | null;
+  /**
+   * When set, END/After and add() target this tee's BRANCH instead of the main
+   * run. null = adding to the main (spine) run. This is the "adding to: main run
+   * vs Tee 1 branch" context from the two design reviews.
+   */
+  branchTargetId: string | null;
   add: (type: PartType) => void;
   insertAfter: (id: string, type: PartType) => void;
   update: (id: string, patch: Partial<Part>) => void;
@@ -54,6 +60,13 @@ interface Store {
   setPressureUnit: (u: PressureUnit) => void;
   setStartDir: (d: AxisDir) => void;
   setAnchor: (id: string | null) => void;
+  setBranchTarget: (teeId: string | null) => void;
+  // ---- branch-chain editing (address parts inside a tee's branch[]) ----
+  addBranchPart: (teeId: string, type: PartType) => void;
+  removeBranchPart: (teeId: string, branchPartId: string) => void;
+  reorderBranchPart: (teeId: string, branchPartId: string, toIndex: number) => void;
+  updateBranchPart: (teeId: string, branchPartId: string, patch: Partial<Part>) => void;
+  setBranchEnd: (teeId: string, end: 'open' | 'cap') => void;
 }
 
 function endDiameter(parts: Part[]): number {
@@ -66,6 +79,10 @@ function nameFor(parts: Part[], type: PartType): string {
     type === 'straight' ? 'Straight'
     : type === 'elbow' ? 'Elbow'
     : type === 'cone' ? 'Cone'
+    : type === 'tee' ? 'Tee'
+    : type === 'wye' ? 'Wye'
+    : type === 'damper' ? 'Damper'
+    : type === 'cap' ? 'End cap'
     : type === 'axial' ? 'Axial fan'
     : type === 'centrifugal' ? 'Blower'
     : 'Air source';
@@ -110,9 +127,12 @@ export const useStore = create<Store>((set, get) => ({
   pressureUnit: SAVED.pressureUnit ?? 'inwg',
   startDir: SAVED.startDir ?? '+x',
   anchorId: SAVED.anchorId ?? null,
+  branchTargetId: null,
 
   add: (type) => {
-    const { parts } = get();
+    const { parts, branchTargetId } = get();
+    // branch context: append to the selected tee's branch instead of the spine
+    if (branchTargetId) { get().addBranchPart(branchTargetId, type); return; }
     if (parts.length === 0 && !['axial', 'centrifugal', 'pressure'].includes(type)) return;
     const d = endDiameter(parts);
     const part = defaultPart(type, d, nextId(), nameFor(parts, type));
@@ -120,7 +140,9 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   insertAfter: (id, type) => {
-    const { parts } = get();
+    const { parts, branchTargetId } = get();
+    // branch context: insert into the branch after the selected branch part
+    if (branchTargetId) { get().addBranchPart(branchTargetId, type); return; }
     const i = parts.findIndex((p) => p.id === id);
     if (i < 0) return;
     const d = localShape(parts[i]).dOut;
@@ -186,6 +208,63 @@ export const useStore = create<Store>((set, get) => ({
   setPressureUnit: (pressureUnit) => set({ pressureUnit }),
   setStartDir: (startDir) => set({ startDir }),
   setAnchor: (anchorId) => set({ anchorId }),
+  setBranchTarget: (branchTargetId) => set({ branchTargetId }),
+
+  addBranchPart: (teeId, type) => {
+    set((state) => {
+      const parts = state.parts.map((p) => {
+        if (p.id !== teeId || (p.type !== 'tee' && p.type !== 'wye')) return p;
+        if (type === 'axial' || type === 'centrifugal' || type === 'pressure' || type === 'tee' || type === 'wye') return p; // handled elsewhere / refused
+        const tee = p as any;
+        const branch: Part[] = tee.branch ? [...tee.branch] : [];
+        // first branch fitting snaps to the branch bore
+        const upstream = branch.length ? localShape(branch[branch.length - 1]).dOut : tee.branchDiameter;
+        const bp = defaultPart(type, upstream, nextId(), nameFor(branch, type));
+        branch.push(bp);
+        return { ...p, branch, branchEnd: tee.branchEnd ?? 'open' } as Part;
+      });
+      return { parts };
+    });
+  },
+  removeBranchPart: (teeId, branchPartId) => {
+    set((state) => ({
+      parts: state.parts.map((p) => {
+        if (p.id !== teeId || (p.type !== 'tee' && p.type !== 'wye')) return p;
+        const tee = p as any;
+        const branch = (tee.branch ?? []).filter((b: Part) => b.id !== branchPartId);
+        return { ...p, branch } as Part;
+      }),
+    }));
+  },
+  reorderBranchPart: (teeId, branchPartId, toIndex) => {
+    set((state) => ({
+      parts: state.parts.map((p) => {
+        if (p.id !== teeId || (p.type !== 'tee' && p.type !== 'wye')) return p;
+        const tee = p as any;
+        const branch: Part[] = [...(tee.branch ?? [])];
+        const from = branch.findIndex((b) => b.id === branchPartId);
+        if (from < 0) return p;
+        const [it] = branch.splice(from, 1);
+        branch.splice(Math.max(0, Math.min(branch.length, toIndex)), 0, it);
+        return { ...p, branch } as Part;
+      }),
+    }));
+  },
+  updateBranchPart: (teeId, branchPartId, patch) => {
+    set((state) => ({
+      parts: state.parts.map((p) => {
+        if (p.id !== teeId || (p.type !== 'tee' && p.type !== 'wye')) return p;
+        const tee = p as any;
+        const branch = (tee.branch ?? []).map((b: Part) => (b.id === branchPartId ? ({ ...b, ...patch } as Part) : b));
+        return { ...p, branch } as Part;
+      }),
+    }));
+  },
+  setBranchEnd: (teeId, end) => {
+    set((state) => ({
+      parts: state.parts.map((p) => (p.id === teeId && (p.type === 'tee' || p.type === 'wye') ? ({ ...p, branchEnd: end } as Part) : p)),
+    }));
+  },
 }));
 
 useStore.subscribe((s) => {

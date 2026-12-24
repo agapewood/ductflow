@@ -44,12 +44,14 @@ function energyClosure(label: string, parts: Part[]) {
   // discharge side (fan -> open discharge) on the through path. So the invariant is
   //   fan rise == (suction-side loss) + (discharge-side through loss)
   const fanIdx = n.edges.indexOf(fan);
-  const suctionLoss = n.edges
-    .filter((e, idx) => idx < fanIdx)
-    .reduce((s, e) => s + e.loss, 0);
+  const vpOf = (q: number, d: number) => 0.5 * 0.075 * Math.pow((Math.abs(q) / (Math.PI * (d / 24) ** 2)) / 60, 2) / 32.174 / 5.2022;
+  // full head of a leg = loss + exit VP if it ends open (spOut≈0), else just loss
+  const headOf = (e: (typeof n.edges)[number]) =>
+    e.loss + (Math.abs(e.spOut) < 1e-4 ? vpOf(e.q, e.dOut) : 0);
+  const suctionLoss = n.edges.filter((e, idx) => idx < fanIdx).reduce((s, e) => s + headOf(e), 0);
   const dischargeThroughLoss = n.edges
     .filter((e, idx) => idx > fanIdx && e !== br)
-    .reduce((s, e) => s + e.loss, 0);
+    .reduce((s, e) => s + headOf(e), 0);
   const pathLoss = suctionLoss + dischargeThroughLoss;
 
   const rel = Math.abs(fan.rise - pathLoss) / Math.max(1e-6, Math.abs(fan.rise));
@@ -65,21 +67,27 @@ function energyClosure(label: string, parts: Part[]) {
     check(`${label}: mass at tee`, Math.abs(qThr + qBr - main) < 1.0,
       `${qThr.toFixed(0)}+${qBr.toFixed(0)}=${(qThr + qBr).toFixed(0)} vs ${main.toFixed(0)}`);
 
-    // ENERGY CLOSURE ON BOTH LEGS: they leave one junction node, so their inlet
-    // static must be identical, and each leg's static drop must equal its own loss
-    // (plus the exit/downstream of that leg). This is the invariant the split-
-    // target test cannot see (Nemotron/Grok item #11).
+    // ENERGY CLOSURE ON BOTH LEGS: they leave one junction node (same spIn) and
+    // each ends at open air (spOut ≈ 0). A leg's static drop = its friction+minor
+    // loss PLUS the exit velocity head it dumps at its own diameter. This is the
+    // exit-VP-aware balance Grok specified — the invariant a wrong split breaks.
     check(`${label}: both legs share the junction static`,
       Math.abs(thr!.spIn - br.spIn) < 1e-6,
       `through ${thr!.spIn.toFixed(5)} vs branch ${br.spIn.toFixed(5)}`);
+    // exit VP on a leg's own exit diameter
+    const vpOf = (q: number, d: number) => 0.5 * 0.075 * Math.pow((Math.abs(q) / (Math.PI * (d / 24) ** 2)) / 60, 2) / 32.174 / 5.2022;
     const thrDrop = Math.abs(thr!.spIn - thr!.spOut);
     const brDrop = Math.abs(br.spIn - br.spOut);
-    check(`${label}: through-leg drop == its loss`,
-      Math.abs(thrDrop - thr!.loss) < 1e-4,
-      `drop ${thrDrop.toFixed(5)} loss ${thr!.loss.toFixed(5)}`);
-    check(`${label}: branch-leg drop == its loss`,
-      Math.abs(brDrop - br.loss) < 1e-4,
-      `drop ${brDrop.toFixed(5)} loss ${br.loss.toFixed(5)}`);
+    // the through leg continues into downstream duct (spOut ≠ 0) so it owes no exit
+    // VP here; the branch ends open (spOut ≈ 0) so it does.
+    const thrExpect = thr!.loss + (Math.abs(thr!.spOut) < 1e-4 ? vpOf(thr!.q, thr!.dOut) : 0);
+    const brExpect = br.loss + vpOf(br.q, br.dOut);
+    check(`${label}: through-leg drop == head`,
+      Math.abs(thrDrop - thrExpect) < 1e-3,
+      `drop ${thrDrop.toFixed(5)} head ${thrExpect.toFixed(5)}`);
+    check(`${label}: branch-leg drop == loss + exitVP`,
+      Math.abs(brDrop - brExpect) < 1e-3,
+      `drop ${brDrop.toFixed(5)} loss+exitVP ${brExpect.toFixed(5)}`);
   }
 }
 

@@ -52,8 +52,12 @@ function solve(parts: Part[]) {
   check('continuity at all junctions', worst < 1.0, `worst=${worst.toFixed(4)} CFM`);
   check('both legs share junction static', Math.abs(thr.spIn - br.spIn) < 1e-6,
     `through ${thr.spIn.toFixed(5)} vs branch ${br.spIn.toFixed(5)}`);
-  check('branch-leg drop == its loss', Math.abs(Math.abs(br.spIn - br.spOut) - br.loss) < 1e-4,
-    `drop ${Math.abs(br.spIn - br.spOut).toFixed(5)} loss ${br.loss.toFixed(5)}`);
+  // branch ends open: its static drop = friction+minor loss + exit velocity head
+  const vpOf = (q: number, d: number) => 0.5 * 0.075 * Math.pow((Math.abs(q) / (Math.PI * (d / 24) ** 2)) / 60, 2) / 32.174 / 5.2022;
+  const brDrop = Math.abs(br.spIn - br.spOut);
+  const brExpect = br.loss + vpOf(br.q, br.dOut);
+  check('branch-leg drop == loss + exitVP', Math.abs(brDrop - brExpect) < 1e-3,
+    `drop ${brDrop.toFixed(5)} loss+exitVP ${brExpect.toFixed(5)}`);
 }
 
 // ---- 2. NATURAL split physics: more restrictive branch takes less flow -----
@@ -92,6 +96,26 @@ function solve(parts: Part[]) {
   check('reports natural split as info', !!info, info ?? '(none)');
   check('no longer claims to force a target',
     !n.warnings.some((w) => w.includes('balancing damper')), n.warnings.filter((w) => w.includes('damper')).join('; ') || 'none');
+}
+
+// ---- 5. REAL branch chain: length matters, sealed cap = zero ---------------
+{
+  const run = (extra: any) => {
+    const parts = [
+      FAN(12, 800),
+      P({ type: 'tee', diameter: 12, branchDiameter: 6, split: 0.3, branchLength: 18, branchAngle: 90, ...extra }),
+      S(12, 24),
+    ];
+    const n = solveNodal(parts, AIR);
+    const br = n.edges.find((e) => e.teeLeg === 'branch' && e.teeOwner)!;
+    return { n, q: Math.abs(br.q) };
+  };
+  const short = run({ branch: [P({ type: 'straight', diameter: 6, length: 60 })], branchEnd: 'open' });
+  const long = run({ branch: [P({ type: 'straight', diameter: 6, length: 600 })], branchEnd: 'open' });
+  check('real branch chain converges', short.n.converged && long.n.converged, `short=${short.n.converged} long=${long.n.converged}`);
+  check('longer real branch carries less', long.q < short.q, `60in=${short.q.toFixed(0)} 600in=${long.q.toFixed(0)}`);
+  const sealed = run({ branch: [P({ type: 'cap', diameter: 6, holeDiameter: 0 })], branchEnd: 'cap' });
+  check('sealed-cap branch carries zero', Math.abs(sealed.q) < 0.01 && sealed.n.converged, `q=${sealed.q.toFixed(3)} conv=${sealed.n.converged}`);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

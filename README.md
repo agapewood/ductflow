@@ -161,18 +161,47 @@ server/test_solver.py  physics sanity tests
 The Python solver shares no code with the TypeScript one on purpose. A formula
 typo in either shows up as a non-zero deviation instead of being copied twice.
 
-## Known limits (next steps)
+## Model & scope (what it does and does not do)
 
-* Series runs only — tees/branches need a nodal (Hardy-Cross / Newton) solver and
-  a graph UI. The solver is already structured around per-part hydraulics, so
-  this is the natural next step.
-* Incompressible: fine below ~0.3 Mach (~11,000 fpm at 70 °F), not for
-  high-pressure industrial work.
-* Round duct only; rectangular/oval need equivalent-diameter and different K
-  tables.
-* Fitting K values are curve fits, not a certified fitting database. Swap
-  `fittings.ts` for measured data when you have it.
-* No acoustic, thermal, leakage or fan-motor interaction modelling.
-* Pressure field is 1D along the centerline (no recirculation zones inside the
-  bend); a 2D cross-section CFD slice per fitting would be the next fidelity
-  step.
+DuctFlow is a **diagnostic** model — it shows roughly how much static a layout
+needs, where flow goes, and whether the fan is in the right ballpark. It is not a
+stamped/submittal-grade calculation; real systems deviate 10%+ from any ideal
+model (leakage, fitting installation, system effect).
+
+**Supported shape — one trunk with side branches:**
+
+* One **trunk** (the ordered run list): fan → duct → elbow → tee → duct …
+* A **tee/wye** is a junction. The through leg continues down the trunk; the
+  **branch** is an optional real chain of fittings (straights, elbows, cones,
+  dampers) ending **open to room** or at a **sealed cap**. Build it from the tee's
+  `↳ branch` row in the run list; the first branch fitting inherits the branch bore.
+* Splits are the **natural** split the resistances produce (solved so both legs
+  reach equal pressure at their ends, including exit velocity pressure). A
+  user-placed Damper on a leg shifts the split — there is no "force this %" dial.
+* One **source.** A fan/air source is on the trunk (supply splits at takeoffs;
+  exhaust merges — same tree, fan on the other side).
+
+**Refused (not guessable by this model), blocked in the UI:**
+
+* A second fan / blower / air source.
+* A tee/wye **inside** a branch (nested branches) — not yet implemented.
+* A tee/wye as the very first part (no duct from the open inlet into it).
+* Loops, rejoins, ring mains, crossovers — any branch tied back into the trunk.
+* A branched operating point from a two-parameter curve fan (use CFM mode).
+
+**Physics limits:**
+
+* Incompressible; fine to ~12,000 fpm and ~15 in.w.g. Warns near the edge.
+* Round duct only; rectangular/oval need equivalent-diameter tables.
+* Fitting K are published-table fits (ASHRAE 5-22/5-23, CR9-4, Idelchik), ±15–20%
+  — swap `fittings.ts` for measured data when you have it.
+* No acoustic/thermal/leakage/system-effect modelling.
+* Pressure is 1D along each leg's centerline (no in-bend recirculation).
+* Stall margin is a **static** check vs the fan's peak-pressure flow (enter it from
+  the fan's published curve); with no peak supplied it reports "unknown", never a
+  guessed "stable".
+
+The next natural fidelity steps are nested branches + a real branch-subgraph
+solver, and a nodal (loop) solver for rejoins — but neither is needed for the
+trunk-and-takeoffs layout this tool targets.
+
