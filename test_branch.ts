@@ -52,8 +52,12 @@ function solve(parts: Part[]) {
   check('continuity at all junctions', worst < 1.0, `worst=${worst.toFixed(4)} CFM`);
   check('both legs share junction static', Math.abs(thr.spIn - br.spIn) < 1e-6,
     `through ${thr.spIn.toFixed(5)} vs branch ${br.spIn.toFixed(5)}`);
-  check('branch-leg drop == its loss', Math.abs(Math.abs(br.spIn - br.spOut) - br.loss) < 1e-4,
-    `drop ${Math.abs(br.spIn - br.spOut).toFixed(5)} loss ${br.loss.toFixed(5)}`);
+  // branch ends open: its static drop = friction+minor loss + exit velocity head
+  const vpOf = (q: number, d: number) => 0.5 * 0.075 * Math.pow((Math.abs(q) / (Math.PI * (d / 24) ** 2)) / 60, 2) / 32.174 / 5.2022;
+  const brDrop = Math.abs(br.spIn - br.spOut);
+  const brExpect = br.loss + vpOf(br.q, br.dOut);
+  check('branch-leg drop == loss + exitVP', Math.abs(brDrop - brExpect) < 1e-3,
+    `drop ${brDrop.toFixed(5)} loss+exitVP ${brExpect.toFixed(5)}`);
 }
 
 // ---- 2. NATURAL split physics: more restrictive branch takes less flow -----

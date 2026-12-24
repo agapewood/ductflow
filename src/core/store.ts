@@ -66,6 +66,10 @@ function nameFor(parts: Part[], type: PartType): string {
     type === 'straight' ? 'Straight'
     : type === 'elbow' ? 'Elbow'
     : type === 'cone' ? 'Cone'
+    : type === 'tee' ? 'Tee'
+    : type === 'wye' ? 'Wye'
+    : type === 'damper' ? 'Damper'
+    : type === 'cap' ? 'End cap'
     : type === 'axial' ? 'Axial fan'
     : type === 'centrifugal' ? 'Blower'
     : 'Air source';

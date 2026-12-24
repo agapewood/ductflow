@@ -177,13 +177,20 @@ function hydraulicDrop(hy: EdgeHydraulics, q: number, rho: number, mu: number, r
  * drops static more than its friction/K alone). For a constant-bore edge ΔVP = 0 and
  * head == loss. Monotone in q for a positive resistance, so it inverts by bisection.
  */
-function edgeHead(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number): number {
+function edgeHead(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number, exitDiaIn?: number): number {
   const loss = hydraulicDrop(hy, q, rho, mu, roughnessFt).drop;
   const aq = Math.abs(q);
   const vpIn = velocityPressureInWg(velocityFpm(aq, hy.dIn), rho);
   const vpOut = velocityPressureInWg(velocityFpm(aq, hy.dOut), rho);
   const dVp = Math.sign(q || 1) * (vpOut - vpIn);
-  return loss + dVp;
+  // Free discharge to a room: static ≈ 0 at the exit plane but total pressure is
+  // the exit velocity pressure, which the room (at TP=0) must absorb. So an edge
+  // that ENDS open owes its own exit VP — this belongs in the balance, not just the
+  // reported fan pressure, otherwise two unequal-open stubs mis-split (Grok).
+  const exitVp = exitDiaIn
+    ? Math.sign(q || 1) * velocityPressureInWg(velocityFpm(aq, exitDiaIn), rho)
+    : 0;
+  return loss + dVp + exitVp;
 }
 
 /** Flow that sustains head Δp across the edge (solve head(q) = dp), by bisection. */
@@ -198,12 +205,12 @@ function edgeHead(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughn
  * real flows; it only stabilises the matrix at dead ends / sealed sections.
  * (Earlier code used q_eps = 1 CFM — an arbitrary, diameter-dependent bias.)
  */
-function resistance(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number): number {
+function resistance(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number, exitDiaIn?: number): number {
   const qEps = 1e-3; // CFM: pure numerical regularisation, far below any real flow
   const aq = Math.max(Math.abs(q), qEps);
   // R = head/q where head = loss + ΔVP (Bernoulli), so the lagged linear step
   // converges to the relation that includes area-change velocity pressure.
-  const d = Math.abs(edgeHead(hy, Math.sign(q || 1) * aq, rho, mu, roughnessFt));
+  const d = Math.abs(edgeHead(hy, Math.sign(q || 1) * aq, rho, mu, roughnessFt, exitDiaIn));
   return Math.max(1e-12, d / aq);
 }
 
@@ -438,9 +445,14 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
   let converged = false;
   let resid = Infinity;
 
+  // Exit velocity pressure applies only to an edge that actually ENDS in open air
+  // (a discharge to a room). An edge that flows into more duct carries no exit VP.
+  const exitDiaOf = (i: number): number | undefined =>
+    openSet.has(edges[i].to) && !sealed[i] ? hy[i].dOut : undefined;
+
   const Rcur = () => {
     const R = new Float64Array(E);
-    for (let i = 0; i < E; i++) R[i] = resistance(hy[i], q[i], rho, mu, roughnessFt);
+    for (let i = 0; i < E; i++) R[i] = resistance(hy[i], q[i], rho, mu, roughnessFt, exitDiaOf(i));
     return R;
   };
 
@@ -638,6 +650,9 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
     if (n.id === edges[0].from) continue; // the open inlet is not a discharge
     const endEdge = edges.findIndex((e) => e.to === n.id);
     if (endEdge < 0) continue;
+    // requiredSp is the fan's TOTAL-pressure rise: friction+minor along the path
+    // (ΔVP cancels run-to-run) + entrance + this discharge's exit VP. The static
+    // balance that sets the SPLIT uses edgeHead separately; don't mix them here.
     const exitVp = velocityPressureInWg(velocityFpm(Math.abs(q[endEdge]), hy[endEdge].dOut), rho);
     const pathLoss = best.get(n.id);
     if (pathLoss === undefined) continue;
