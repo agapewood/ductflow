@@ -209,26 +209,48 @@ export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
   // Natural split: each tee/wye splits by its resistances (the design-target
   // "balancing damper" was removed — it was forcing an answer inside the error bar).
   // A damper the USER places is a real part and is already in `parts`.
-  const solved = solveCore(parts, air);
+  //
+  // Tee K is read ONCE at the solved natural split, not the typed `split`: the
+  // ASHRAE table moves ~2x across the split range, so a K frozen at a typed value
+  // while reporting a different split is a first-order error in K. We do a SINGLE
+  // re-solve (not an iteration loop — that was found to run away when the branch
+  // is restrictive). The fraction is clamped so K cannot explode.
+  const tees = parts.filter((p) => p.type === 'tee' || p.type === 'wye');
+  let solved = solveCore(parts, air);
+
+  if (tees.length > 0 && solved.converged) {
+    const override = new Map<string, number>();
+    for (const t of tees) {
+      const br = solved.edges.find((e) => e.teeOwner === t.id && e.teeLeg === 'branch');
+      const thr = solved.edges.find((e) => e.teeOwner === t.id && e.teeLeg === 'through');
+      if (!br || !thr) continue;
+      const inc = Math.abs(br.q) + Math.abs(thr.q);
+      if (inc < 1e-6) continue;
+      const f = Math.min(0.95, Math.max(0.05, Math.abs(br.q) / inc));
+      override.set(t.id, f);
+    }
+    if (override.size > 0) {
+      const re = solveCore(parts, air, override);
+      if (re.converged) solved = re;
+    }
+  }
 
   // Report the achieved branch share as plain information (not a target check).
   if (solved.converged) {
-    for (const e of solved.edges) {
-      if (e.teeLeg === 'branch' && e.teeOwner) {
-        const owner = parts.find((p) => p.id === e.teeOwner);
-        const through = solved.edges.find((x) => x.teeOwner === e.teeOwner && x.teeLeg === 'through');
-        const incoming = Math.abs(e.q) + Math.abs(through?.q ?? 0);
-        if (owner && incoming > 1e-6 && Math.abs(e.q) > 1e-6) {
-          const frac = (Math.abs(e.q) / incoming) * 100;
-          solved.warnings.push(`${owner.name}: branch carries ${frac.toFixed(0)}% of the flow (natural split).`);
-        }
-      }
+    for (const t of tees) {
+      const br = solved.edges.find((e) => e.teeOwner === t.id && e.teeLeg === 'branch');
+      const thr = solved.edges.find((e) => e.teeOwner === t.id && e.teeLeg === 'through');
+      if (!br || !thr) continue;
+      const inc = Math.abs(br.q) + Math.abs(thr.q);
+      if (inc < 1e-6) continue;
+      const frac = (Math.abs(br.q) / inc) * 100;
+      solved.warnings.push(`${t.name}: branch carries ${frac.toFixed(0)}% of the flow (natural split, K read at that split).`);
     }
   }
   return solved;
 }
 
-function solveCore(parts: Part[], air: AirSettings): NodalResult {
+function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, number>): NodalResult {
   const topo = buildTopology(parts);
   const rho = airDensity(air.tempF, air.altitudeFt);
   const mu = airViscosity(air.tempF);
@@ -252,6 +274,23 @@ function solveCore(parts: Part[], air: AirSettings): NodalResult {
   // required static agree without double-counting (Grok item #2).
   const hy = edges.map((e) => {
     const h = hydraulics(e.part);
+    // An outer re-solve may supply the solved natural split per tee; rebuild the
+    // synthetic leg K at that split (same common->leg basis conversion as topology).
+    if (e.teeOwner && e.teeLeg && splitOverride) {
+      const f = splitOverride.get(e.teeOwner);
+      const owner = parts.find((p) => p.id === e.teeOwner);
+      if (f !== undefined && owner && (owner.type === 'tee' || owner.type === 'wye')) {
+        const t = owner as any;
+        const dc = Math.max(0.5, t.diameter);
+        const db = Math.max(0.5, t.branchDiameter);
+        const coeff = owner.type === 'wye' ? wyeK(dc, db, f, t.branchAngle) : teeK(dc, db, f, t.branchAngle);
+        const fLeg = e.teeLeg === 'branch' ? Math.max(1e-3, f) : Math.max(1e-3, 1 - f);
+        const kCommon = e.teeLeg === 'branch' ? coeff.kBranch : coeff.kThrough;
+        const dLeg = e.teeLeg === 'branch' ? db : dc;
+        const kOwn = kCommon * Math.pow(1 / fLeg, 2) * Math.pow(dLeg / dc, 4);
+        return { ...h, k: kOwn };
+      }
+    }
     return { ...h, k: h.k };
   });
   // a sealed cap closes its edge: no flow through it (structural dead end)
