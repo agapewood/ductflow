@@ -452,6 +452,15 @@ function FanFields({
         </>
       )}
       <p className="hint">Curve: {part.type === 'axial' ? 'axial droop' : 'centrifugal'} · {part.maxCfm} CFM @ 0 in. w.g.</p>
+      <Num
+        label="Peak-pressure flow (optional)"
+        value={part.peakCfm ?? 0}
+        unit="CFM"
+        step={50}
+        min={0}
+        onChange={(v) => set({ peakCfm: v > 0 ? v : undefined })}
+        hint="From the published curve: the flow at which static pressure is highest. Needed for the stall-margin check; 0 = unknown."
+      />
       {res && (
         <div className="derived">
           <div><span>Position</span><strong>{position}</strong></div>

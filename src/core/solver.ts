@@ -31,7 +31,7 @@ import {
 } from './units';
 import { coneK, elbowK, frictionFactor, MATERIALS, deg2rad, damperK, capOrificeK } from './fittings';
 import { solveNodal } from './nodal';
-import { analyzeSurge, surgeInputsFromNetwork } from './surge';
+import { analyzeStall, stallInputsFromNetwork } from './surge';
 
 export interface Hydraulics {
   id: string;
@@ -148,7 +148,7 @@ export interface SolveResult {
   spMin: number;
   spMax: number;
   /** dynamic surge analysis (present when a fan drives the run) */
-  surge?: import('./surge').SurgeResult | null;
+  surge?: import('./surge').StallResult | null;
 }
 
 const EMPTY: SolveResult = {
@@ -582,9 +582,9 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
 /** Run the dynamic surge model for a solved network (fan-driven only). */
 function computeSurge(parts: Part[], n: { q: number; requiredSp: number }) {
   try {
-    const inp = surgeInputsFromNetwork(parts, n);
+    const inp = stallInputsFromNetwork(parts as any, n);
     if (!inp) return null;
-    return analyzeSurge(inp);
+    return analyzeStall(inp);
   } catch {
     return null;
   }

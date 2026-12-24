@@ -124,46 +124,24 @@ export default function Results({ result }: { result: SolveResult }) {
   );
 }
 
-function SurgePanel({ surge }: { surge: import('../core/surge').SurgeResult }) {
+function SurgePanel({ surge }: { surge: import('../core/surge').StallResult }) {
   const cls =
+    surge.classification === 'stable' ? 'ok' : surge.classification === 'stall-risk' ? 'bad' : 'warn';
+  const label =
     surge.classification === 'stable'
-      ? 'ok'
-      : surge.classification === 'mild oscillation'
-      ? 'warn'
-      : 'bad';
-  const W = 320;
-  const H = 70;
-  const tr = surge.trace;
-  let path = '';
-  if (tr.length > 1) {
-    const qs = tr.map((x) => x.q);
-    const qMin = Math.min(...qs);
-    const qMax = Math.max(...qs);
-    const span = Math.max(1, qMax - qMin);
-    const t0 = tr[0].t;
-    const t1 = tr[tr.length - 1].t;
-    path = tr
-      .map((pt, i) => {
-        const x = ((pt.t - t0) / Math.max(1e-6, t1 - t0)) * W;
-        const y = H - 6 - ((pt.q - qMin) / span) * (H - 12);
-        return `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-  }
+      ? 'above peak flow'
+      : surge.classification === 'stall-risk'
+      ? 'left of peak — stall risk'
+      : 'unknown';
   return (
     <div className="surge">
       <div className="surge-head">
-        <span>Surge / stall</span>
-        <span className={`surge-badge ${cls}`}>{surge.classification}</span>
+        <span>Stall margin</span>
+        <span className={`surge-badge ${cls}`}>{label}</span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="surge-trace" role="img" aria-label="flow over time">
-        <path d={path} />
-      </svg>
       <div className="surge-stats">
-        <div><span>Flow swing</span><strong>{fmt(surge.flowSwing, 0)} CFM</strong></div>
-        <div><span>Freq</span><strong>{surge.freqHz.toFixed(1)} Hz</strong></div>
-        <div><span>Blade pass</span><strong>{surge.bpfHz ? `${surge.bpfHz.toFixed(0)} Hz` : '—'}</strong></div>
-        <div><span>Reverse</span><strong>{(surge.reverseFraction * 100).toFixed(0)}%</strong></div>
+        <div><span>Operating</span><strong>{fmt(surge.operatingCfm, 0)} CFM</strong></div>
+        <div><span>Peak-pressure flow</span><strong>{surge.peakFlowCfm ? `${fmt(surge.peakFlowCfm, 0)} CFM` : 'not given'}</strong></div>
       </div>
       {surge.warnings.length > 0 && (
         <ul className="warnings">

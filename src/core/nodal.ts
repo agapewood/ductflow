@@ -231,7 +231,14 @@ export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
     }
     if (override.size > 0) {
       const re = solveCore(parts, air, override);
-      if (re.converged) solved = re;
+      if (re.converged) {
+        solved = re;
+      } else {
+        // Do NOT silently keep the typed-K solve while claiming a natural split.
+        solved.warnings.push(
+          'Natural-split re-solve (tee K read at the achieved split) did not converge; the result uses the tee K from the typed split. Treat the split as approximate.'
+        );
+      }
     }
   }
 
