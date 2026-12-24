@@ -142,15 +142,36 @@ export function buildTopology(parts: Part[]): Topology {
       const brParts = (tee.branch as Part[] | undefined) ?? [];
       if (brParts.length > 0) {
         const endKind = tee.branchEnd ?? 'open';
-        let bcur = teeNode;
+        // FIRST insert a dedicated tee-branch-loss stub carrying the tee's own K,
+        // so the user's first branch fitting keeps ITS OWN loss coefficient (Grok:
+        // painting the tee K onto the first user fitting clobbers e.g. an elbow K).
+        const teeStubNode = mkNode(`${tee.name} branch tee`, false);
+        const teeStubPart: Part = {
+          id: `${tee.id}-branchstub`,
+          name: `${tee.name} branch (tee)`,
+          roll: 0,
+          type: 'straight',
+          diameter: db,
+          length: Math.max(1, dc * 0.4),
+        };
+        (teeStubPart as any).__synthetic = true;
+        (teeStubPart as any).__syntheticK = kBranchOwn;
+        edges.push({
+          index: -1,
+          part: teeStubPart,
+          from: teeNode.id,
+          to: teeStubNode.id,
+          openIn: false,
+          openOut: false,
+          teeLeg: 'branch',
+          teeOwner: tee.id,
+        });
+        let bcur = teeStubNode;
         brParts.forEach((bp, bi) => {
           const last = bi === brParts.length - 1;
           const isCap = bp.type === 'cap';
           const bnext = mkNode(`${bp.name} ${isCap ? 'cap' : 'outlet'}`,
             last ? (endKind === 'open' && !isCap) : false);
-          if (last && endKind === 'open' && !isCap) {
-            // open discharge node
-          }
           edges.push({
             index: -(1000 + bi), // synthetic index space for branch parts
             part: bp,
@@ -158,8 +179,7 @@ export function buildTopology(parts: Part[]): Topology {
             to: bnext.id,
             openIn: false,
             openOut: last && endKind === 'open' && !isCap,
-            teeLeg: bi === 0 ? 'branch' : undefined,
-            teeOwner: tee.id,
+            // no teeLeg here: these are the user's real fittings with their own K
           });
           bcur = bnext;
         });

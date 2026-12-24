@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { PlacedPart } from '../core/network';
+import { localShape } from '../core/network';
 import type { SolveResult } from '../core/solver';
 import { pressureColor, sweepGeometry } from './sweep';
 
@@ -306,13 +307,8 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
       model.add(fl);
 
       if (pp.part.type === 'tee' || pp.part.type === 'wye') {
-        // Branch stub: a cylinder leaving the through-run at the branch angle. It
-        // must FUSE to the main duct — its inner end sits on the main surface, its
-        // axis lies in the plane of the run, starting at the through centreline.
-        const g = new THREE.Group();
         const d = (pp.part as any).diameter as number;
         const bd = (pp.part as any).branchDiameter as number;
-        const bl = Math.max(6, (pp.part as any).branchLength as number);
         const ang = ((Math.max(5, Math.min(90, (pp.part as any).branchAngle))) * Math.PI) / 180;
         const len = pp.shape.lengthIn;
         const R = d / 2;
@@ -320,25 +316,51 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
         const spCol = pressureColor(norm((pr2?.spIn ?? 0) + ((pr2?.spOut ?? 0) - (pr2?.spIn ?? 0)) * 0.5));
         const bmat = new THREE.MeshStandardMaterial({ color: spCol, metalness: 0.12, roughness: 0.55, side: THREE.DoubleSide });
         const dir = new THREE.Vector3(Math.cos(ang), Math.sin(ang), 0).normalize();
-        // junction point on the through centreline, at the middle of this fitting
         const junction = new THREE.Vector3(len * 0.5, 0, 0);
-        // the branch cylinder runs from the main SURFACE (offset R along dir) outward
         const base = junction.clone().addScaledVector(dir, R * 0.6);
-        const segLen = bl;
-        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(bd / 2, bd / 2, segLen, 32, 1, true), bmat);
-        cyl.position.copy(base.clone().addScaledVector(dir, segLen / 2));
-        cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-        g.add(cyl);
-        // saddle: a short wider collar bridging the main-duct surface into the branch
+        const g = new THREE.Group();
+
+        // saddle bridging main surface into the branch
         const saddle = new THREE.Mesh(new THREE.CylinderGeometry(bd * 0.62, bd * 0.5, R * 1.4, 28, 1, true), bmat);
         saddle.position.copy(junction.clone().addScaledVector(dir, R * 0.55));
         saddle.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
         g.add(saddle);
-        // flange ring at the branch mouth (open end)
-        const mouth = new THREE.Mesh(new THREE.TorusGeometry(bd / 2 + 0.12, 0.13, 8, 32), flangeMat);
-        mouth.position.copy(base.clone().addScaledVector(dir, segLen));
-        mouth.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
-        g.add(mouth);
+
+        const brParts: any[] = (pp.part as any).branch ?? [];
+        if (brParts.length === 0) {
+          // legacy stub: one cylinder of branchLength
+          const bl = Math.max(6, (pp.part as any).branchLength as number);
+          const cyl = new THREE.Mesh(new THREE.CylinderGeometry(bd / 2, bd / 2, bl, 32, 1, true), bmat);
+          cyl.position.copy(base.clone().addScaledVector(dir, bl / 2));
+          cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+          g.add(cyl);
+          const mouth = new THREE.Mesh(new THREE.TorusGeometry(bd / 2 + 0.12, 0.13, 8, 32), flangeMat);
+          mouth.position.copy(base.clone().addScaledVector(dir, bl));
+          mouth.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+          g.add(mouth);
+        } else {
+          // REAL branch chain: march each fitting along `dir`, drawing its swept tube.
+          // local part frame: +X is that part's flow; we map +X -> dir and advance.
+          const xToDir = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir);
+          let cursor = base.clone();
+          brParts.forEach((bp: any) => {
+            const shp = localShape(bp as any);
+            const fwd = shp.lengthIn;
+            const geo = sweepGeometry(shp.rings, 28, () => pressureColor(norm(0.5)));
+            const m = new THREE.Mesh(geo, bmat.clone());
+            const mtx = new THREE.Matrix4().compose(cursor, xToDir, new THREE.Vector3(1, 1, 1));
+            m.applyMatrix4(mtx);
+            g.add(m);
+            cursor = cursor.clone().addScaledVector(dir, fwd);
+          });
+          // mouth flange at the end of the chain
+          const lastShape = localShape(brParts[brParts.length - 1] as any);
+          const mouth = new THREE.Mesh(new THREE.TorusGeometry((lastShape.dOut || bd) / 2 + 0.12, 0.13, 8, 32), flangeMat);
+          mouth.position.copy(cursor);
+          mouth.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+          g.add(mouth);
+        }
+
         g.applyMatrix4(pp.matrix);
         g.traverse((o: any) => (o.userData.partId = pp.part.id));
         model.add(g);
