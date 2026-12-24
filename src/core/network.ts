@@ -66,7 +66,7 @@ export function localShape(part: Part): LocalShape {
     }
     case 'tee': {
       const t = part as TeePart;
-      const len = Math.max(4, t.diameter * 1.2);
+      const len = Math.max(8, t.diameter * 1.6);
       const r = t.diameter / 2;
       return {
         rings: [
@@ -82,7 +82,7 @@ export function localShape(part: Part): LocalShape {
     }
     case 'wye': {
       const w = part as WyePart;
-      const len = Math.max(4, w.diameter * 1.2);
+      const len = Math.max(8, w.diameter * 1.6);
       const r = w.diameter / 2;
       return {
         rings: [
