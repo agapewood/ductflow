@@ -24,7 +24,12 @@ const failedNames: string[] = [];
 
 for (const suite of suites) {
   console.log(`\n=== ${suite} ===`);
-  const r = spawnSync('npx', ['tsx', suite], { encoding: 'utf8' });
+  // Run the suite's file directly with Node + the local tsx loader. This avoids
+  // shelling out through `npx` (which is `npx.cmd` on Windows and needs a shell),
+  // and avoids PATH quoting issues — it works identically on Windows/macOS/Linux.
+  const r = spawnSync(process.execPath, ['--import', 'tsx', suite], {
+    encoding: 'utf8',
+  });
   const out = (r.stdout ?? '') + (r.stderr ?? '');
   // show the suite's own summary line(s): PASS/FAIL rows are already detailed
   const lines = out.trim().split('\n');

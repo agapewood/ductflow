@@ -22,18 +22,51 @@ velocity and the fan operating point.
 
 ## Run it
 
-```bash
+**Requirements:** [Node.js](https://nodejs.org) **20.6 or newer** (LTS 20/22 are fine) and
+npm, which ships with Node. No Python, no database, no backend — the solver runs in the
+browser.
+
+### Windows (PowerShell or Command Prompt)
+
+```powershell
+node --version          # must be v20.6+ ; if not, install Node LTS from nodejs.org
+git clone <repo-url>
+cd ductflow
 npm install
-npm run dev        # http://localhost:5173
+npm run dev
 ```
 
-Build a static bundle and run the tests:
+Then open <http://localhost:5173> in a browser. If PowerShell blocks `npm.ps1`, use
+`npm.cmd install` / `npm.cmd run dev`, or run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+
+### Linux (and macOS)
 
 ```bash
-npm run build      # typecheck + vite build -> dist/
-npm test           # every test_*.ts suite
-npm run typecheck
+node --version          # must be v20.6+
+git clone <repo-url>
+cd ductflow
+npm install
+npm run dev             # http://localhost:5173
 ```
+
+### Same commands on both
+
+`npm install`, `npm run dev`, `npm test`, `npm run build` are identical across Windows,
+Linux and macOS — there are no shell scripts or OS-specific steps.
+
+```bash
+npm run dev        # live dev server  -> http://localhost:5173
+npm run build      # typecheck + production build into dist/
+npm run preview    # serve the built dist/ (http://localhost:4173)
+npm test           # run every test_*.ts suite
+npm run typecheck  # types only
+```
+
+`npm run preview` is the simplest way to see the production build; `dist/` uses
+relative asset paths so it also works when hosted under a subpath (e.g. GitHub Pages
+`/repo/`). Opening `dist/index.html` by double-click will **not** work — browsers block
+ES modules over `file://` — use `npm run preview` or any static server.
 
 There is **no backend**. The solver is TypeScript in `src/core/` and runs in the
 browser; the tests and the scripts in `examples/` run it under Node via `tsx`.
