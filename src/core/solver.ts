@@ -470,16 +470,53 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
 
   const partRes: PartResult[] = parts.map((p) => {
     const e = byId.get(p.id);
+    // A tee/wye is a JUNCTION, not an edge: byId never has it. Build its row from
+    // its own nodal through+branch edges so the table, 3-D colour and footer all
+    // come from the nodal solve (one source of truth — Grok crit #1).
+    if (!e && (p.type === 'tee' || p.type === 'wye')) {
+      const through = n.edges.find((x) => x.teeOwner === p.id && x.teeLeg === 'through');
+      const branch = n.edges.find((x) => x.teeOwner === p.id && x.teeLeg === 'branch');
+      if (through || branch) {
+        const legs = [through, branch].filter(Boolean) as typeof n.edges;
+        // junction static = the common inlet of both legs (they share it)
+        const spJunction = through?.spIn ?? branch?.spIn ?? 0;
+        const totalLegLoss = legs.reduce((s, x) => s + Math.abs(x.loss), 0);
+        const maxV = Math.max(0, ...legs.map((x) => Math.max(x.vIn, x.vOut)));
+        const qIn = Math.abs(through?.q ?? 0) + Math.abs(branch?.q ?? 0);
+        return {
+          id: p.id,
+          name: p.name,
+          type: p.type,
+          dIn: through?.dIn ?? (p as any).diameter ?? 0,
+          dOut: branch?.dOut ?? (p as any).branchDiameter ?? 0,
+          lengthIn: 0,
+          k: syntheticLossByTee.get(p.id) ?? 0,
+          f: 0,
+          re: 0,
+          velocityFpm: maxV,
+          vpIn: velocityPressureInWg(maxV, n.rho),
+          vpOut: velocityPressureInWg(maxV, n.rho),
+          spIn: spJunction,
+          spOut: spJunction - totalLegLoss,
+          tpIn: spJunction + velocityPressureInWg(maxV, n.rho),
+          tpOut: spJunction - totalLegLoss + velocityPressureInWg(maxV, n.rho),
+          frictionLoss: totalLegLoss,
+          minorLoss: 0,
+          loss: totalLegLoss,
+          rise: 0,
+          notes: [`incoming ${qIn.toFixed(0)} CFM: through ${Math.abs(through?.q ?? 0).toFixed(0)}, branch ${Math.abs(branch?.q ?? 0).toFixed(0)}`],
+        };
+      }
+    }
     if (!e) {
-      // fall back to the series result for this part if nodal didn't mark it
-      const s = sys.parts.find((r) => r.id === p.id);
-      return s ?? {
+      // Only a part with no nodal edge at all lands here (should not happen for a
+      // real part); report zeros rather than silently substituting the series value.
+      return {
         id: p.id, name: p.name, type: p.type, dIn: 0, dOut: 0, lengthIn: 0, k: 0, f: 0, re: 0,
         velocityFpm: 0, vpIn: 0, vpOut: 0, spIn: 0, spOut: 0, tpIn: 0, tpOut: 0,
-        frictionLoss: 0, minorLoss: 0, loss: 0, rise: 0, notes: [],
+        frictionLoss: 0, minorLoss: 0, loss: 0, rise: 0, notes: ['no nodal result'],
       };
     }
-    const extra = (p.type === 'tee' || p.type === 'wye') ? syntheticLossByTee.get(p.id) ?? 0 : 0;
     const dRef = e.dIn || (p as any).diameter || 0;
     return {
       id: p.id,
@@ -488,7 +525,7 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
       dIn: e.dIn,
       dOut: e.dOut,
       lengthIn: 0,
-      k: extra,
+      k: e.teeLeg ? syntheticLossByTee.get(e.part.id) ?? 0 : 0,
       f: e.f ?? 0,
       re: e.re ?? 0,
       velocityFpm: Math.max(e.vIn ?? 0, e.vOut ?? 0),
@@ -499,8 +536,8 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
       tpIn: (e.spIn ?? 0) + velocityPressureInWg(e.vIn ?? 0, n.rho),
       tpOut: (e.spOut ?? 0) + velocityPressureInWg(e.vOut ?? 0, n.rho),
       frictionLoss: e.loss ?? 0,
-      minorLoss: extra,
-      loss: (e.loss ?? 0) + extra,
+      minorLoss: 0,
+      loss: e.loss ?? 0,
       rise: e.rise ?? 0,
       notes: [],
     };

@@ -309,38 +309,24 @@ function TeeFields({
   result: SolveResult;
 }) {
   const set = (patch: Partial<Part>) => update(part.id, patch);
-  const branchPct = Math.round(part.split * 100);
   const info = part.type === 'wye'
     ? wyeK(part.diameter, part.branchDiameter, part.split, part.branchAngle)
     : teeK(part.diameter, part.branchDiameter, part.split, part.branchAngle);
   const isWye = part.type === 'wye';
-  const br = (result as any)._branch as number | undefined;
 
   return (
     <>
       <Num label="Main-line diameter" value={part.diameter} unit="in" step={0.5} min={1} onChange={(v) => set({ diameter: v })} />
       <Num label="Branch diameter" value={part.branchDiameter} unit="in" step={0.5} min={1} onChange={(v) => set({ branchDiameter: v })} />
-      <div className="field">
-        <span className="field-label">Branch share — {branchPct}%</span>
-        <input
-          type="range"
-          min={1}
-          max={99}
-          step={1}
-          value={branchPct}
-          onChange={(e) => set({ split: e.target.valueAsNumber / 100 })}
-        />
-        <small className="hint">
-          Target carried by the branch. The solver adds a balancing damper to hit it and reports the extra static pressure.
-        </small>
-      </div>
+      <small className="hint">
+        The branch takes the share its resistance earns (natural split). To push more flow one way, add a Damper on that leg.
+      </small>
       <Num label="Branch length" value={part.branchLength} unit="in" step={3} min={1} onChange={(v) => set({ branchLength: v })} />
       <Num label="Branch angle" value={part.branchAngle} unit="deg" step={5} min={5} max={90} onChange={(v) => set({ branchAngle: v })} />
       <div className="derived">
         <div><span>Area ratio (branch/main)</span><strong>{info.areaRatio.toFixed(3)}</strong></div>
         <div><span>K through</span><strong>{info.kThrough.toFixed(3)}</strong></div>
         <div><span>K branch</span><strong>{info.kBranch.toFixed(3)}</strong></div>
-        {br !== undefined && <div><span>Branch flow (solved)</span><strong>{fmt(br, 0)} CFM</strong></div>}
       </div>
       {info.notes.map((n, i) => (
         <p className="warn-inline" key={i}>{n}</p>
