@@ -145,6 +145,10 @@ export interface NodalResult {
   topology: Topology;
 }
 
+// Fan static curve. NOTE: this intentionally differs from solver.ts's copy — here
+// the flow is abs()'d so a momentary reverse-flow iteration does not blow up the
+// nodal Newton. Do NOT "deduplicate" by importing solver.ts: solver already imports
+// from this module, so that would create a circular dependency.
 function fanStaticAt(part: Part, q: number): number {
   if (!isFan(part)) return part.type === 'pressure' ? part.pressure : 0;
   const qn = Math.max(0, Math.min(1, Math.abs(q) / Math.max(1e-6, part.maxCfm)));
