@@ -46,14 +46,16 @@ def _pick_solver(parts):
 
     - Series runs            -> series solver (verified, 9/9 tests, agrees 0.000%).
     - Damper / cap runs      -> Python nodal solver (agrees with TS to 0.000%).
-    - Tee / wye (branching)  -> None: the browser forces the target split with a
-      balancing damper while Python solves the natural split, so the required
-      static legitimately differs by a few %. Rather than show a false mismatch,
-      we report that the Python cross-check does not cover branching yet.
+    - Tee / wye (branching)  -> None: the browser solver now includes a Bernoulli
+      (velocity-pressure) term across area changes that the Python nodal solver does
+      not yet model, so on any run with a cone/area change the two would differ.
+      Rather than show a false mismatch we report that the Python cross-check does
+      not cover branching yet. (Both now use the natural split, so that particular
+      divergence is gone.)
     """
     types = {p.get("type") for p in parts}
     if types & {"tee", "wye"}:
-        return None  # branching not yet cross-checked (balancing-damper split differs)
+        return None  # branching not yet cross-checked (Python lacks the Bernoulli term)
     if types & {"damper", "cap"}:
         return nodal_solver.solve_nodal
     return solver.solve

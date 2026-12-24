@@ -1,72 +1,97 @@
 /**
- * Branching tests: with a tee the nodal solver must (a) split flow according to
- * the tee setting, (b) conserve mass at every junction, (c) converge.
+ * Branching regression — NATURAL split (no virtual balancing damper).
+ *
+ * A tee/wye now splits by its resistances. The meaningful checks are:
+ *   - convergence and mass conservation at the junction,
+ *   - the split goes the right way: a more restrictive branch carries less,
+ *   - both legs leave the same junction static and each leg's drop equals its loss
+ *     (energy closure — the invariant that a frozen/wrong split cannot satisfy).
+ *
+ * The old "target split honoured" behaviour was removed on purpose: forcing an
+ * exact design split with a virtual damper was an answer inside the error bar.
+ *
  * Run: npx tsx test_branch.ts
  */
 import { solveNodal } from './src/core/nodal';
-import { solveNetwork } from './src/core/solver';
 import type { AirSettings, Part } from './src/core/types';
 
 const AIR: AirSettings = {
   tempF: 70, altitudeFt: 0, material: 'galvanized', entranceK: 0.5,
   scaleMode: 'auto', scaleMin: 0, scaleMax: 2,
 };
-
 let id = 0;
 const P = (o: any): Part => ({ id: `p${id++}`, name: `part${id}`, roll: 0, ...o });
-const S = (d: number, len: number) => P({ type: 'straight', diameter: d, length: len });
-const TEE = (d: number, bd: number, split: number, blen = 18, bang = 90) =>
-  P({ type: 'tee', diameter: d, branchDiameter: bd, split, branchLength: blen, branchAngle: bang });
-const FAN = (d: number, cfm: number) => P({ type: 'centrifugal', diameter: d, mode: 'cfm', cfm, maxCfm: 1200, maxSp: 1.5 });
+const S = (d: number, l: number) => P({ type: 'straight', diameter: d, length: l });
+const FAN = (d: number, c: number) => P({ type: 'centrifugal', diameter: d, mode: 'cfm', cfm: c, maxCfm: 1200, maxSp: 1.5 });
+const TEE = (d: number, bd: number, sp: number, bl = 18, ba = 90) =>
+  P({ type: 'tee', diameter: d, branchDiameter: bd, split: sp, branchLength: bl, branchAngle: ba });
 
 let pass = 0, fail = 0;
 function check(name: string, cond: boolean, detail: string) {
-  if (cond) { pass++; console.log(`PASS  ${name.padEnd(40)} ${detail}`); }
-  else { fail++; console.log(`FAIL  ${name.padEnd(40)} ${detail}`); }
+  if (cond) { pass++; console.log(`PASS  ${name.padEnd(44)} ${detail}`); }
+  else { fail++; console.log(`FAIL  ${name.padEnd(44)} ${detail}`); }
 }
 
-// ---- Case 1: fan -> duct -> tee(40%) -> through duct ----
+function solve(parts: Part[]) {
+  const n = solveNodal(parts, AIR);
+  const tee = parts.find((p) => p.type === 'tee') as any;
+  const br = n.edges.find((e) => e.teeOwner === tee.id && e.teeLeg === 'branch')!;
+  const thr = n.edges.find((e) => e.teeOwner === tee.id && e.teeLeg === 'through')!;
+  const fan = n.edges.find((e) => e.part.type === 'centrifugal')!;
+  return { n, br, thr, fan, tee };
+}
+
+// ---- 1. converges, mass conserved, both legs close energy -------------------
 {
-  const parts = [S(12, 24), FAN(12, 800), S(12, 24), TEE(12, 10, 0.4), S(12, 24)];
-  const n = solveNodal(parts, AIR);
-  check('tee case converges', n.converged, `iters=${n.iterations} resid=${n.residual.toExponential(2)}`);
-
-  const tee = parts.find((p) => p.type === 'tee')!;
-  const through = n.edges.find((e) => e.teeOwner === tee.id && e.teeLeg === 'through');
-  const branch = n.edges.find((e) => e.teeOwner === tee.id && e.teeLeg === 'branch');
-  const main = n.edges.find((e) => e.part.type === 'centrifugal')!;
-
-  const qmain = Math.abs(main.q);
-  const qthr = Math.abs(through?.q ?? 0);
-  const qbr = Math.abs(branch?.q ?? 0);
-
-  check('branch fraction ≈ 40%', Math.abs(qbr / qmain - 0.4) < 0.01, `branch=${(qbr / qmain * 100).toFixed(1)}%`);
-  check('through fraction ≈ 60%', Math.abs(qthr / qmain - 0.6) < 0.01, `through=${(qthr / qmain * 100).toFixed(1)}%`);
-  check('mass conserved at tee', Math.abs(qthr + qbr - qmain) < 1.0, `in=${qmain.toFixed(1)} out=${(qthr + qbr).toFixed(1)}`);
-
-  // every internal node must balance
+  const { n, br, thr, fan } = solve([S(12, 24), FAN(12, 800), TEE(12, 10, 0.4), S(12, 24)]);
+  check('converges', n.converged, `iters=${n.iterations}`);
+  check('mass conserved at tee',
+    Math.abs(Math.abs(br.q) + Math.abs(thr.q) - Math.abs(fan.q)) < 1.0,
+    `${Math.abs(thr.q).toFixed(0)}+${Math.abs(br.q).toFixed(0)}=${(Math.abs(thr.q) + Math.abs(br.q)).toFixed(0)} vs ${Math.abs(fan.q).toFixed(0)}`);
   const worst = Math.max(...n.nodes.filter((x) => !x.open).map((x) => Math.abs(x.imbalance)));
-  check('continuity at all junctions', worst < 1.0, `worst imbalance=${worst.toFixed(3)} CFM`);
+  check('continuity at all junctions', worst < 1.0, `worst=${worst.toFixed(4)} CFM`);
+  check('both legs share junction static', Math.abs(thr.spIn - br.spIn) < 1e-6,
+    `through ${thr.spIn.toFixed(5)} vs branch ${br.spIn.toFixed(5)}`);
+  check('branch-leg drop == its loss', Math.abs(Math.abs(br.spIn - br.spOut) - br.loss) < 1e-4,
+    `drop ${Math.abs(br.spIn - br.spOut).toFixed(5)} loss ${br.loss.toFixed(5)}`);
 }
 
-// ---- Case 2: two different splits ----
-for (const split of [0.2, 0.5, 0.7]) {
-  const parts = [S(12, 24), FAN(12, 800), TEE(12, 10, split), S(12, 24)];
-  const n = solveNodal(parts, AIR);
-  const tee = parts.find((p) => p.type === 'tee')!;
-  const branch = n.edges.find((e) => e.teeOwner === tee.id && e.teeLeg === 'branch');
-  const main = n.edges.find((e) => e.part.type === 'centrifugal')!;
-  const frac = Math.abs(branch?.q ?? 0) / Math.abs(main.q);
-  check(`split ${(split * 100).toFixed(0)}% honoured`, Math.abs(frac - split) < 0.02 && n.converged, `actual=${(frac * 100).toFixed(1)}% conv=${n.converged}`);
-}
-
-// ---- Case 3: bigger branch bore carries its share (continuity still holds) ----
+// ---- 2. NATURAL split physics: more restrictive branch takes less flow -----
 {
-  const parts = [FAN(12, 800), TEE(12, 12, 0.5), S(12, 24)];
-  const n = solveNodal(parts, AIR);
-  check('equal-bore tee converges', n.converged, `iters=${n.iterations}`);
-  const worst = Math.max(...n.nodes.filter((x) => !x.open).map((x) => Math.abs(x.imbalance)));
-  check('equal-bore tee mass balance', worst < 1.0, `worst=${worst.toFixed(3)} CFM`);
+  // Same geometry, three branch diameters: bigger bore -> more branch flow.
+  const frac = (bd: number) => {
+    const { br, thr } = solve([S(12, 24), FAN(12, 800), TEE(12, bd, 0.4), S(12, 24)]);
+    return Math.abs(br.q) / (Math.abs(br.q) + Math.abs(thr.q));
+  };
+  const f6 = frac(6), f10 = frac(10), f12 = frac(12);
+  check('branch flow rises with branch bore', f6 < f10 && f10 < f12,
+    `6"=${(f6 * 100).toFixed(0)}%  10"=${(f10 * 100).toFixed(0)}%  12"=${(f12 * 100).toFixed(0)}%`);
+  // longer branch -> more friction -> less flow
+  const shortLeg = solve([S(12, 24), FAN(12, 800), TEE(12, 10, 0.4, 24), S(12, 24)]);
+  const longLeg = solve([S(12, 24), FAN(12, 800), TEE(12, 10, 0.4, 240), S(12, 24)]);
+  check('longer branch carries less', Math.abs(longLeg.br.q) < Math.abs(shortLeg.br.q),
+    `24"=${Math.abs(shortLeg.br.q).toFixed(0)}  240"=${Math.abs(longLeg.br.q).toFixed(0)}`);
+}
+
+// ---- 3. Wye is not identical to a square tee (angle matters) --------------
+{
+  const tee = solve([S(12, 24), FAN(12, 800), TEE(12, 10, 0.4, 18, 90), S(12, 24)]);
+  const wyeParts = [S(12, 24), FAN(12, 800),
+    P({ type: 'wye', diameter: 12, branchDiameter: 10, split: 0.4, branchLength: 18, branchAngle: 30 }), S(12, 24)];
+  const wye = solveNodal(wyeParts, AIR);
+  const wtee = wyeParts.find((p) => p.type === 'wye') as any;
+  const wbr = wye.edges.find((e) => e.teeOwner === wtee.id && e.teeLeg === 'branch')!;
+  check('30° wye differs from 90° tee', Math.abs(Math.abs(wbr.q) - Math.abs(tee.br.q)) > 1, 
+    `tee branch ${Math.abs(tee.br.q).toFixed(0)} vs wye branch ${Math.abs(wbr.q).toFixed(0)}`);
+}
+
+// ---- 4. split is reported as information, not forced ----------------------
+{
+  const { n } = solve([S(12, 24), FAN(12, 800), TEE(12, 10, 0.4), S(12, 24)]);
+  const info = n.warnings.find((w) => w.includes('natural split'));
+  check('reports natural split as info', !!info, info ?? '(none)');
+  check('no longer claims to force a target',
+    !n.warnings.some((w) => w.includes('balancing damper')), n.warnings.filter((w) => w.includes('damper')).join('; ') || 'none');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

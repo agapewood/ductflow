@@ -121,10 +121,10 @@ export interface TeePart extends PartBase {
   /** branch bore */
   branchDiameter: number;
   /**
-   * volumetric split of the incoming flow that leaves through the branch, 0..1.
-   * The rest continues along the through run. Solved as a fixed split value so
-   * a branch can be sized explicitly; the nodal solver still enforces
-   * continuity and pressure balance around it.
+   * NOMINAL branch flow fraction, 0..1. This is only an initial guess used to
+   * look up the tee K on the first solve; the solver then reports the NATURAL
+   * split the resistances actually produce and re-reads K there. It does NOT
+   * force the split — add a real Damper on a leg to change it.
    */
   split: number;
   /** branch length to its own open discharge (inches), acts as a short leg */
@@ -160,6 +160,13 @@ export interface FanPart extends PartBase {
   /** fan curve: free-delivery flow and shutoff static pressure */
   maxCfm: number;
   maxSp: number;
+  /**
+   * Optional: the flow (CFM) at which this fan's curve reaches its PEAK pressure,
+   * read from the manufacturer's published curve. Used only for the stall-margin
+   * check — without it the tool reports stall margin as "unknown" (a two-parameter
+   * cartoon curve has no reliable peak).
+   */
+  peakCfm?: number;
   /** optional blade-pass frequency inputs (for surge/BPF checks) */
   rpm?: number;
   blades?: number;
