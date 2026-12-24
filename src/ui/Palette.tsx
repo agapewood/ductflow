@@ -153,12 +153,17 @@ export default function Palette() {
         </div>
       </div>
 
-      {branchTee && (
-        <div className="add-context">
-          Adding to <strong>{branchTee.name} branch</strong>
-          <button className="linkish" onClick={() => setBranchTarget(null)}>main run</button>
-        </div>
-      )}
+      {/* Always show WHERE new fittings go, and a one-click way back to the trunk. */}
+      <div className={`add-context ${branchTee ? 'on-branch' : ''}`}>
+        {branchTee ? (
+          <>
+            <span>Adding to <strong>{branchTee.name} branch</strong></span>
+            <button className="linkish" onClick={() => setBranchTarget(null)}>back to main run</button>
+          </>
+        ) : (
+          <span>Adding to <strong>main run</strong></span>
+        )}
+      </div>
 
       <h4 className="group-title">Source</h4>
       <div className="part-list">
@@ -299,6 +304,7 @@ function ChainList() {
                   <span className="cname">
                     <strong>
                       {anchorId === p.id && <span className="pinmark" title="Pinned in space">📌 </span>}
+                      {branchTargetId === p.id && <span className="pinmark" title="New fittings go to this branch">◎ </span>}
                       {p.name}
                     </strong>
                     <small>{partTypeLabel(p)}</small>

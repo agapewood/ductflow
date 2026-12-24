@@ -331,9 +331,15 @@ function TeeFields({
       {info.notes.map((n, i) => (
         <p className="warn-inline" key={i}>{n}</p>
       ))}
+      {/* live through/branch flow from the solver (tee PartResult carries it in notes) */}
+      {(() => {
+        const rec = result.parts.find((r) => r.id === part.id);
+        const flowNote = rec?.notes?.find((n) => /through .* branch/i.test(n));
+        return flowNote ? <p className="flow-inline">{flowNote}</p> : null;
+      })()}
       <p className="hint">
-        A {isWye ? 'wye' : 'tee'} branches the run: the main line continues, the branch leg is a short duct to its own open
-        discharge. Flow splits by the target above; pressures are solved at the junction.
+        A {isWye ? 'wye' : 'tee'} branches the run: the main line continues, the branch is an optional chain to its own
+        ending (open to room or a sealed cap). Flow splits by the natural resistances; add a Damper on a leg to shift it.
       </p>
     </>
   );

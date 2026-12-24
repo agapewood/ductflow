@@ -415,3 +415,12 @@ input[type="range"]::-moz-range-thumb {
 .surge-stats div { display: flex; flex-direction: column; gap: 2px; }
 .surge-stats span { font-size: 9.5px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
 .surge-stats strong { font-size: 12.5px; color: var(--text); }
+
+/* live branch-flow readout on a tee */
+.flow-inline {
+  margin: 6px 0 2px; padding: 5px 8px; border-radius: 6px;
+  background: #0e1a24; border: 1px solid #23405a; color: #8fd0ff;
+  font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.add-context.on-branch { background: #2a2410; border-color: #6b5a1f; color: #ffc55c; }
+.add-context a, .add-context .linkish { color: inherit; opacity: .85; }
