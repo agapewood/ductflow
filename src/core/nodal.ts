@@ -206,66 +206,29 @@ function resistance(hy: EdgeHydraulics, q: number, rho: number, mu: number, roug
 }
 
 export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
-  const base = solveCore(parts, air, new Map());
+  // Natural split: each tee/wye splits by its resistances (the design-target
+  // "balancing damper" was removed — it was forcing an answer inside the error bar).
+  // A damper the USER places is a real part and is already in `parts`.
+  const solved = solveCore(parts, air);
 
-  // ---- balancing dampers: force each tee's branch share to its `split` ----
-  // A tee's `split` is a TARGET. We add a virtual damper (extra K) to the branch
-  // leg (reduce branch flow) or the through leg (increase branch flow) and bisect
-  // until q_branch / q_total matches. The damper K is reported as lost pressure.
-  const tees = parts.filter((p) => p.type === 'tee' || p.type === 'wye') as any[];
-  if (tees.length === 0) return base;
-
-  const damperMap = new Map<string, any>();
-  const damperInfo = new Map<string, { leg: 'branch' | 'through'; k: number }>();
-
-  for (const tee of tees) {
-    const target = Math.max(0.001, Math.min(0.999, tee.split));
-    const natural = teeBranchFraction(base, tee.id);
-    const leg: 'branch' | 'through' = natural > target ? 'branch' : 'through';
-
-    let lo = 0;
-    let hi = 200;
-    let k = 0;
-    for (let it = 0; it < 60; it++) {
-      const mid = (lo + hi) / 2;
-      const res = solveCore(parts, air, new Map([[tee.id, { leg, k: mid }]]));
-      const frac = teeBranchFraction(res, tee.id);
-      k = mid;
-      // branch leg damping lowers frac; through leg damping raises it
-      const tooMuchBranch = leg === 'branch' ? frac > target : frac < target;
-      if (tooMuchBranch) lo = mid; else hi = mid;
-      if (hi - lo < 1e-4) break;
-    }
-    if (k > 0) {
-      damperMap.set(tee.id, { leg, k });
-      damperInfo.set(tee.id, { leg, k });
-    }
-  }
-
-  const solved = damperMap.size > 0 ? solveCore(parts, air, damperMap) : base;
-
+  // Report the achieved branch share as plain information (not a target check).
   if (solved.converged) {
-    for (const tee of tees) {
-      const info = damperInfo.get(tee.id);
-      if (info && info.k > 0.5) {
-        solved.warnings.push(
-          `${tee.name}: balancing damper K≈${info.k.toFixed(1)} on the ${info.leg} leg holds the ${(tee.split * 100).toFixed(0)}% branch share — costs extra static pressure.`
-        );
+    for (const e of solved.edges) {
+      if (e.teeLeg === 'branch' && e.teeOwner) {
+        const owner = parts.find((p) => p.id === e.teeOwner);
+        const through = solved.edges.find((x) => x.teeOwner === e.teeOwner && x.teeLeg === 'through');
+        const incoming = Math.abs(e.q) + Math.abs(through?.q ?? 0);
+        if (owner && incoming > 1e-6 && Math.abs(e.q) > 1e-6) {
+          const frac = (Math.abs(e.q) / incoming) * 100;
+          solved.warnings.push(`${owner.name}: branch carries ${frac.toFixed(0)}% of the flow (natural split).`);
+        }
       }
     }
   }
   return solved;
 }
 
-/** Branch flow fraction for a tee in a solved result. */
-function teeBranchFraction(res: NodalResult, teeId: string): number {
-  const branch = res.edges.find((e) => e.teeOwner === teeId && e.teeLeg === 'branch');
-  if (!branch) return 0;
-  const total = Math.abs(res.q);
-  return total > 1e-9 ? Math.abs(branch.q) / total : 0;
-}
-
-function solveCore(parts: Part[], air: AirSettings, _damper: Map<string, any>): NodalResult {
+function solveCore(parts: Part[], air: AirSettings): NodalResult {
   const topo = buildTopology(parts);
   const rho = airDensity(air.tempF, air.altitudeFt);
   const mu = airViscosity(air.tempF);
@@ -289,12 +252,7 @@ function solveCore(parts: Part[], air: AirSettings, _damper: Map<string, any>): 
   // required static agree without double-counting (Grok item #2).
   const hy = edges.map((e) => {
     const h = hydraulics(e.part);
-    let k = h.k;
-    const d = e.teeOwner ? _damper.get(e.teeOwner) : undefined;
-    if (d && e.teeLeg === d.leg && d.k > 0) {
-      k += d.k;
-    }
-    return { ...h, k };
+    return { ...h, k: h.k };
   });
   // a sealed cap closes its edge: no flow through it (structural dead end)
   const sealed = edges.map((e) => e.part.type === 'cap' && (e.part as any).holeDiameter <= 0);
