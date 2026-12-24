@@ -44,7 +44,7 @@
 import type { AirSettings, FanPart, Part } from './types';
 import { isFan, isSource } from './types';
 import { airDensity, airViscosity, inToFt, velocityFpm, velocityPressureInWg } from './units';
-import { coneK, elbowK, frictionFactor, MATERIALS, deg2rad, teeK, wyeK, damperK, capOrificeK } from './fittings';
+import { coneK, elbowK, frictionFactor, MATERIALS, deg2rad, teeK, wyeK, convergingTeeK, damperK, capOrificeK } from './fittings';
 import { buildTopology, type TopoEdge, type Topology } from './topology';
 
 export interface EdgeHydraulics {
@@ -55,7 +55,7 @@ export interface EdgeHydraulics {
   dRefIn: number;
 }
 
-export function hydraulics(part: Part): EdgeHydraulics {
+export function hydraulics(part: Part, reversed = false): EdgeHydraulics {
   switch (part.type) {
     case 'straight': {
       const synthK = (part as any).__syntheticK as number | undefined;
@@ -68,8 +68,15 @@ export function hydraulics(part: Part): EdgeHydraulics {
       return { dIn: part.diameter, dOut: part.diameter, lengthIn: 0, k: e.k, dRefIn: part.diameter };
     }
     case 'cone': {
-      const c = coneK(part.diameterIn, part.diameterOut, part.length);
-      return { dIn: part.diameterIn, dOut: part.diameterOut, lengthIn: Math.max(0, part.length), k: c.k, dRefIn: Math.min(part.diameterIn, part.diameterOut) };
+      // A reversed (suction) cone sees the SAME geometry from the other side: an
+      // authored 6->12 expansion becomes a 12->6 CONTRACTION. The loss coefficient
+      // and the Bernoulli ΔVP both depend on the direction, so swap the effective
+      // inlet/outlet when the edge is reversed. (Without this a suction funnel used
+      // the diffuser curve and lost the wrong amount.)
+      const dIn = reversed ? part.diameterOut : part.diameterIn;
+      const dOut = reversed ? part.diameterIn : part.diameterOut;
+      const c = coneK(dIn, dOut, part.length);
+      return { dIn, dOut, lengthIn: Math.max(0, part.length), k: c.k, dRefIn: Math.min(dIn, dOut) };
     }
     case 'tee': {
       const t = teeK(part.diameter, part.branchDiameter, part.split, part.branchAngle);
@@ -177,7 +184,7 @@ function hydraulicDrop(hy: EdgeHydraulics, q: number, rho: number, mu: number, r
  * drops static more than its friction/K alone). For a constant-bore edge ΔVP = 0 and
  * head == loss. Monotone in q for a positive resistance, so it inverts by bisection.
  */
-function edgeHead(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number, exitDiaIn?: number): number {
+function edgeHead(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number, exitDiaIn?: number, mouthK = 0, mouthDiaIn?: number): number {
   const loss = hydraulicDrop(hy, q, rho, mu, roughnessFt).drop;
   const aq = Math.abs(q);
   const vpIn = velocityPressureInWg(velocityFpm(aq, hy.dIn), rho);
@@ -190,7 +197,13 @@ function edgeHead(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughn
   const exitVp = exitDiaIn
     ? Math.sign(q || 1) * velocityPressureInWg(velocityFpm(aq, exitDiaIn), rho)
     : 0;
-  return loss + dVp + exitVp;
+  // Entry loss at an open MOUTH (a suction pickup): the room feeds this edge, so its
+  // entrance K·VP is part of the edge's resistance and must affect the SPLIT, not
+  // just requiredSp. Without it a restrictive hood would not starve its own pickup.
+  const mouthVp = mouthK > 0
+    ? Math.sign(q || 1) * mouthK * velocityPressureInWg(velocityFpm(aq, mouthDiaIn ?? hy.dIn), rho)
+    : 0;
+  return loss + dVp + exitVp + mouthVp;
 }
 
 /** Flow that sustains head Δp across the edge (solve head(q) = dp), by bisection. */
@@ -205,13 +218,27 @@ function edgeHead(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughn
  * real flows; it only stabilises the matrix at dead ends / sealed sections.
  * (Earlier code used q_eps = 1 CFM — an arbitrary, diameter-dependent bias.)
  */
-function resistance(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number, exitDiaIn?: number): number {
+function resistance(hy: EdgeHydraulics, q: number, rho: number, mu: number, roughnessFt: number, exitDiaIn?: number, mouthK = 0, mouthDiaIn?: number): number {
   const qEps = 1e-3; // CFM: pure numerical regularisation, far below any real flow
   const aq = Math.max(Math.abs(q), qEps);
   // R = head/q where head = loss + ΔVP (Bernoulli), so the lagged linear step
   // converges to the relation that includes area-change velocity pressure.
-  const d = Math.abs(edgeHead(hy, Math.sign(q || 1) * aq, rho, mu, roughnessFt, exitDiaIn));
+  const d = Math.abs(edgeHead(hy, Math.sign(q || 1) * aq, rho, mu, roughnessFt, exitDiaIn, mouthK, mouthDiaIn));
   return Math.max(1e-12, d / aq);
+}
+
+/**
+ * Every tee/wye in the tree, at any nesting depth. The solver's K re-solve and
+ * the split report both iterate this, so a nested junction is not left out.
+ */
+export function allJunctions(parts: Part[], out: Part[] = []): Part[] {
+  for (const p of parts) {
+    if (p.type === 'tee' || p.type === 'wye') {
+      out.push(p);
+      allJunctions(((p as any).branch ?? []) as Part[], out);
+    }
+  }
+  return out;
 }
 
 export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
@@ -224,18 +251,26 @@ export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
   // while reporting a different split is a first-order error in K. We do a SINGLE
   // re-solve (not an iteration loop — that was found to run away when the branch
   // is restrictive). The fraction is clamped so K cannot explode.
-  const tees = parts.filter((p) => p.type === 'tee' || p.type === 'wye');
+  // ALL junctions, at any depth — a tee inside a branch must get the same
+  // achieved-split K treatment as one on the trunk, or its loss stays stuck on
+  // the typed nominal split while its neighbour uses the real one.
+  const tees = allJunctions(parts);
   let solved = solveCore(parts, air);
 
   if (tees.length > 0 && solved.converged) {
+    const exhaust = (air.flowMode ?? 'supply') === 'exhaust';
     const override = new Map<string, number>();
     for (const t of tees) {
       const br = solved.edges.find((e) => e.teeOwner === t.id && e.teeLeg === 'branch');
       const thr = solved.edges.find((e) => e.teeOwner === t.id && e.teeLeg === 'through');
       if (!br || !thr) continue;
-      const inc = Math.abs(br.q) + Math.abs(thr.q);
-      if (inc < 1e-6) continue;
-      const f = Math.min(0.95, Math.max(0.05, Math.abs(br.q) / inc));
+      // Diverging: the through stub is the OTHER leg, so f = Qb/(Qb+Qs). Converging
+      // (suction): the through stub carries the STRAIGHT leg (Qs); the combined flow
+      // is Qb + Qs. The fraction used for the K table is Qb/Qc = Qb/(Qb+Qs), same
+      // denominator as diverging — reversal changes direction, not which passage
+      // carries which flow, so reading Qb/Qthrough alone (Qb/Qs) was wrong.
+      const f0 = Math.abs(br.q) / Math.max(1e-6, Math.abs(br.q) + Math.abs(thr.q));
+      const f = Math.min(0.95, Math.max(0.05, f0));
       override.set(t.id, f);
     }
     if (override.size > 0) {
@@ -267,7 +302,7 @@ export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
 }
 
 function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, number>): NodalResult {
-  const topo = buildTopology(parts);
+  const topo = buildTopology(parts, air.flowMode ?? 'supply');
   const rho = airDensity(air.tempF, air.altitudeFt);
   const mu = airViscosity(air.tempF);
   const roughnessFt = MATERIALS[air.material].roughnessFt;
@@ -289,21 +324,37 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
   // inlet, K_exit=1 at each discharge), so the solved field and the reported
   // required static agree without double-counting (Grok item #2).
   const hy = edges.map((e) => {
-    const h = hydraulics(e.part);
+    const h = hydraulics(e.part, e.reversed === true);
     // An outer re-solve may supply the solved natural split per tee; rebuild the
     // synthetic leg K at that split (same common->leg basis conversion as topology).
     if (e.teeOwner && e.teeLeg && splitOverride) {
       const f = splitOverride.get(e.teeOwner);
-      const owner = parts.find((p) => p.id === e.teeOwner);
+      const owner = allJunctions(parts).find((p) => p.id === e.teeOwner);
       if (f !== undefined && owner && (owner.type === 'tee' || owner.type === 'wye')) {
         const t = owner as any;
         const dc = Math.max(0.5, t.diameter);
         const db = Math.max(0.5, t.branchDiameter);
-        const coeff = owner.type === 'wye' ? wyeK(dc, db, f, t.branchAngle) : teeK(dc, db, f, t.branchAngle);
-        const fLeg = e.teeLeg === 'branch' ? Math.max(1e-3, f) : Math.max(1e-3, 1 - f);
-        const kCommon = e.teeLeg === 'branch' ? coeff.kBranch : coeff.kThrough;
-        const dLeg = e.teeLeg === 'branch' ? db : dc;
-        const kOwn = kCommon * Math.pow(1 / fLeg, 2) * Math.pow(dLeg / dc, 4);
+        const exhaust = (air.flowMode ?? 'supply') === 'exhaust';
+        // Match topology.ts: a converging (suction) tee uses convergingTeeK on the
+        // downstream-combined basis; a diverging tee uses 5-22/5-23 on the common.
+        const branchBasis = Math.pow(1 / Math.max(1e-3, f), 2) * Math.pow(db / dc, 4);
+        let kOwn: number;
+        if (exhaust) {
+          const conv = convergingTeeK(dc, db, f);
+          if (e.teeLeg === 'branch') {
+            kOwn = conv.kBranch * branchBasis;
+          } else {
+            // the parts-list "through" stub is the DOWNSTREAM COMBINED leg in the
+            // reversed graph, so it carries the straight-passage loss directly.
+            kOwn = conv.kStraight;
+          }
+        } else {
+          const coeff = owner.type === 'wye' ? wyeK(dc, db, f, t.branchAngle) : teeK(dc, db, f, t.branchAngle);
+          const fLeg = e.teeLeg === 'branch' ? Math.max(1e-3, f) : Math.max(1e-3, 1 - f);
+          const kCommon = e.teeLeg === 'branch' ? coeff.kBranch : coeff.kThrough;
+          const dLeg = e.teeLeg === 'branch' ? db : dc;
+          kOwn = kCommon * Math.pow(1 / fLeg, 2) * Math.pow(dLeg / dc, 4);
+        }
         return { ...h, k: kOwn };
       }
     }
@@ -339,6 +390,26 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
     warnings.push(
       `"${(parts[0] as any).name}" is the first fitting — the open inlet has no duct into it, so the tee is not fed from the inlet. Put a duct or a fan before the tee.`
     );
+  }
+  // SUCTION sanity: a suction run must resolve to exactly ONE exhaust outlet (the
+  // discharge) with at least one pickup (a mouth). Anything else means the run does
+  // not describe an extractor, and the terminal losses / split would be meaningless.
+  // (Roles are already resolved from the oriented graph, so this cannot misfire on a
+  // valid many-pickup layout — an earlier fan-side walk did.)
+  if ((air.flowMode ?? 'supply') === 'exhaust') {
+    const openR = topo.nodes.filter((n) => n.open);
+    const nDischarge = openR.filter((n) => n.role === 'discharge').length;
+    const nMouth = openR.filter((n) => n.role === 'mouth').length;
+    if (nDischarge !== 1) {
+      warnings.push(
+        `Suction: the run resolves to ${nDischarge} exhaust outlet(s); an extractor needs exactly ONE open discharge (e.g. the riser after the fan). Cap or remove the extra open ends.`
+      );
+    }
+    if (nMouth === 0) {
+      warnings.push(
+        'Suction: no open pickup on the inlet side — the fan has nothing to pull from. Add a pickup, or check the Supply/Exhaust setting.'
+      );
+    }
   }
   // a curve fan as the only source in a branching network: the operating flow is
   // pre-solved from a series-equivalent loss, which over-counts parallel branches
@@ -458,10 +529,18 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
   // (a discharge to a room). An edge that flows into more duct carries no exit VP.
   const exitDiaOf = (i: number): number | undefined =>
     openSet.has(edges[i].to) && !sealed[i] ? hy[i].dOut : undefined;
+  // An edge that STARTS at an open mouth is fed by the room: it owes an entrance
+  // K·VP on its mouth-side bore. Put it in the resistance so a restrictive hood
+  // reduces that pickup's flow (both supply intakes and suction pickups).
+  const mouthOf = (i: number): { k: number; d: number } | undefined =>
+    openSet.has(edges[i].from) && !sealed[i] ? { k: air.entranceK, d: hy[i].dIn } : undefined;
 
   const Rcur = () => {
     const R = new Float64Array(E);
-    for (let i = 0; i < E; i++) R[i] = resistance(hy[i], q[i], rho, mu, roughnessFt, exitDiaOf(i));
+    for (let i = 0; i < E; i++) {
+      const m = mouthOf(i);
+      R[i] = resistance(hy[i], q[i], rho, mu, roughnessFt, exitDiaOf(i), m?.k ?? 0, m?.d);
+    }
     return R;
   };
 
@@ -588,7 +667,10 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
   const spVals = nodesOut.map((n) => n.p);
   const spMin = Math.min(...spVals, 0);
   const spMax = Math.max(...spVals, 0);
-  const qTotal = Math.abs(q[0] ?? 0);
+  // System flow = what the source actually passes. edge[0] is the trunk start,
+  // which in a suction run is a sealed end carrying no flow, so key off a source.
+  const srcIdx = edges.findIndex((e) => isSource(e.part));
+  const qTotal = Math.abs(srcIdx >= 0 ? q[srcIdx] : q[0] ?? 0);
 
   // Required static, computed per open path (Grok item #2): entrance loss once,
   // plus for each open discharge the sum of the edge losses on the path the fan
@@ -625,11 +707,34 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
     }
   }
 
-  const inletVp = velocityPressureInWg(velocityFpm(qTotal, hy[0].dIn), rho);
-  const entranceLoss = air.entranceK * inletVp;
+  // Terminal losses are priced per open end: a mouth pays its entrance K, a
+  // discharge pays its exit velocity pressure. Which is which comes from the roles
+  // the topology assigned (supply: trunk start = mouth; exhaust: pickups = mouths,
+  // the far outlet = discharge). They are added to requiredSp below (the static
+  // balance that sets the SPLIT uses edgeHead separately — don't mix the two).
+  const roleOf = new Map<number, 'mouth' | 'discharge'>();
+  for (const nd of topo.nodes) {
+    if (!nd.open) continue;
+    roleOf.set(nd.id, nd.role ?? (nd.id === edges[0]?.from ? 'mouth' : 'discharge'));
+  }
+  /** entrance loss at an open mouth fed by `edgeIdx`, priced on the mouth-side bore */
+  const mouthLoss = (edgeIdx: number, nodeId: number): number => {
+    if (edgeIdx < 0) return 0;
+    const e = edges[edgeIdx];
+    // the edge may arrive at or leave the mouth; the mouth-side end is the one
+    // touching `nodeId`.
+    const bore = e.to === nodeId ? hy[edgeIdx].dOut : hy[edgeIdx].dIn;
+    const d = bore || hy[edgeIdx].dIn || hy[edgeIdx].dOut;
+    return air.entranceK * velocityPressureInWg(velocityFpm(Math.abs(q[edgeIdx]), d), rho);
+  };
+  /** exit velocity pressure lost at a discharge, priced on its own outlet bore */
+  const exitLoss = (edgeIdx: number, nodeId: number): number => {
+    if (edgeIdx < 0) return 0;
+    const e = edges[edgeIdx];
+    const bore = e.to === nodeId ? hy[edgeIdx].dOut : hy[edgeIdx].dIn;
+    return velocityPressureInWg(velocityFpm(Math.abs(q[edgeIdx]), bore || hy[edgeIdx].dOut), rho);
+  };
 
-  // suction-side loss: from the fan inlet node back to the open inlet the fan must
-  // pull through that ductwork too (mid-run fan), so add it to every path.
   let suctionLoss = 0;
   if (fanEdgeIdx >= 0) {
     const fanInNode = edges[fanEdgeIdx].from;
@@ -650,22 +755,46 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
         }
       }
     }
-    suctionLoss = sbest.get(edges[0].from) ?? 0;
+    // The far end the fan pulls/pushes FROM depends on orientation: in supply the
+    // air enters at the trunk start (edges[0].from); in exhaust it enters at the
+    // drops (mouths), so we take the worst mouth reachable from the fan inlet.
+    if ((air.flowMode ?? 'supply') === 'supply') {
+      suctionLoss = sbest.get(edges[0].from) ?? 0;
+    } else {
+      let worst = 0;
+      for (const [id, d] of sbest) if (roleOf.get(id) === 'mouth') worst = Math.max(worst, d);
+      suctionLoss = worst;
+    }
+  }
+
+  // requiredSp is the fan's TOTAL-pressure rise over the WORST path. Along any one
+  // path the air passes through exactly one mouth (entrance) and one discharge
+  // (exit VP), so both terminal losses on that path must ADD — taking a max across
+  // terminals silently dropped the entrance loss (it halved requiredSp on a bare
+  // fan and made every branchless run disagree with the series solver).
+  const mouthByEdge = new Map<number, number>();
+  const exitByEdge = new Map<number, number>();
+  for (const n of nodesOut) {
+    if (!n.open) continue;
+    const role = roleOf.get(n.id) ?? 'discharge';
+    const endEdge = edges.findIndex((e) => e.to === n.id);
+    const startEdge = edges.findIndex((e) => e.from === n.id);
+    const ei = endEdge >= 0 ? endEdge : startEdge;
+    if (ei < 0) continue;
+    if (role === 'mouth') mouthByEdge.set(n.id, mouthLoss(ei, n.id));
+    else exitByEdge.set(n.id, exitLoss(ei, n.id));
   }
 
   let maxPathReq = 0;
   for (const n of nodesOut) {
     if (!n.open) continue;
-    if (n.id === edges[0].from) continue; // the open inlet is not a discharge
-    const endEdge = edges.findIndex((e) => e.to === n.id);
-    if (endEdge < 0) continue;
-    // requiredSp is the fan's TOTAL-pressure rise: friction+minor along the path
-    // (ΔVP cancels run-to-run) + entrance + this discharge's exit VP. The static
-    // balance that sets the SPLIT uses edgeHead separately; don't mix them here.
-    const exitVp = velocityPressureInWg(velocityFpm(Math.abs(q[endEdge]), hy[endEdge].dOut), rho);
     const pathLoss = best.get(n.id);
     if (pathLoss === undefined) continue;
-    maxPathReq = Math.max(maxPathReq, entranceLoss + suctionLoss + pathLoss + exitVp);
+    const here = (mouthByEdge.get(n.id) ?? 0) + (exitByEdge.get(n.id) ?? 0);
+    // the opposite end contributes its entrance/exit unless it is the same node
+    const otherMouth = [...mouthByEdge.entries()].find(([id]) => id !== n.id)?.[1] ?? 0;
+    const otherExit = [...exitByEdge.entries()].find(([id]) => id !== n.id)?.[1] ?? 0;
+    maxPathReq = Math.max(maxPathReq, here + otherMouth + otherExit + suctionLoss + pathLoss);
   }
 
   const fanRise = edgesOut.reduce((s, e) => (e.rise > 0 ? s + e.rise : s), 0);

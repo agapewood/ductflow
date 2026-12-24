@@ -20,7 +20,7 @@
  * pressure profile, including negative pressure on the suction side.
  */
 
-import type { AirSettings, FanPart, Part } from './types';
+import type { AirSettings, FanPart, Part, TeePart } from './types';
 import { isFan, isSource } from './types';
 import {
   airDensity,
@@ -147,8 +147,25 @@ export interface SolveResult {
   operatingPoint: CurvePoint | null;
   spMin: number;
   spMax: number;
+  /**
+   * Per-fitting results INSIDE branches (and nested branches). `parts` only holds
+   * trunk entries, so without this the viewport had no solved pressure or flow for
+   * a branch fitting and painted every branch at a constant colour.
+   */
+  branchEdges?: BranchEdgeResult[];
   /** dynamic surge analysis (present when a fan drives the run) */
   surge?: import('./surge').StallResult | null;
+}
+
+/** A solved edge that lives inside a branch chain (not on the trunk). */
+export interface BranchEdgeResult {
+  partId: string;
+  ownerId: string;
+  leg: 'through' | 'branch';
+  q: number;
+  spIn: number;
+  spOut: number;
+  loss: number;
 }
 
 const EMPTY: SolveResult = {
@@ -435,9 +452,13 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
   // represent: a branch (tee/wye) or a strongly non-linear obstruction (damper /
   // cap). Route those to the nodal solver so a closed damper or a capped dead end
   // actually affects the result (Grok item #3).
-  const needsNodal = parts.some(
-    (p) => p.type === 'tee' || p.type === 'wye' || p.type === 'damper' || p.type === 'cap'
-  );
+  // Route to the nodal solver when the run needs a graph OR when it is a suction
+  // run. The series solver (solveNetwork) has no notion of flow direction, so a
+  // plain exhaust run sent there would silently apply supply terminal losses and
+  // make the Supply/Exhaust switch a no-op on simple layouts.
+  const needsNodal =
+    (air.flowMode ?? 'supply') === 'exhaust' ||
+    parts.some((p) => p.type === 'tee' || p.type === 'wye' || p.type === 'damper' || p.type === 'cap');
   if (!needsNodal) {
     const s = solveNetwork(parts, air);
     s.surge = computeSurge(parts, { q: s.q, requiredSp: s.requiredSp });
@@ -576,7 +597,58 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
     spMin: n.spMin,
     spMax: n.spMax,
     surge: computeSurge(parts, n),
+    // Per-fitting results for everything that lives inside a branch. `parts` above
+    // only covers the trunk, so the viewport looks branches up here by part id.
+    branchEdges: collectBranchEdges(parts, n),
   };
+}
+
+/**
+ * Walk the branch chains (recursively) and pair each fitting with its solved
+ * nodal edge. Synthetic legs (the tee's own through/branch stubs) are reported
+ * with `leg` so the viewport can colour a bare stub, and are keyed by owner.
+ */
+function collectBranchEdges(
+  parts: Part[],
+  n: { edges: { part: Part; q: number; spIn: number; spOut: number; loss: number; teeOwner?: string; teeLeg?: 'through' | 'branch' }[] }
+): BranchEdgeResult[] {
+  const byId = new Map<string, (typeof n.edges)[number]>();
+  for (const e of n.edges) byId.set(e.part.id, e);
+  const out: BranchEdgeResult[] = [];
+  // synthetic legs need an owner lookup: their part id is `${ownerId}-branchstub`
+  const legOf = new Map<string, (typeof n.edges)[number]>();
+  for (const e of n.edges) {
+    if (e.teeOwner && e.teeLeg) legOf.set(`${e.teeOwner}/${e.teeLeg}`, e);
+  }
+  const walk = (chain: Part[]) => {
+    for (const p of chain) {
+      const e = byId.get(p.id);
+      if (e) {
+        out.push({ partId: p.id, ownerId: '', leg: 'branch', q: e.q, spIn: e.spIn, spOut: e.spOut, loss: e.loss });
+      }
+      if (p.type === 'tee' || p.type === 'wye') {
+        // A junction is not an edge: publish its two legs so the UI can show the
+        // nested tee's own through/branch flows, then recurse into its branch.
+        for (const leg of ['through', 'branch'] as const) {
+          const ed = legOf.get(`${p.id}/${leg}`);
+          if (ed) out.push({ partId: ed.part.id, ownerId: p.id, leg, q: ed.q, spIn: ed.spIn, spOut: ed.spOut, loss: ed.loss });
+        }
+        walk(((p as TeePart).branch ?? []) as Part[]);
+      }
+    }
+  };
+  for (const p of parts) {
+    if (p.type === 'tee' || p.type === 'wye') {
+      // the tee's OWN legs, whether or not it has a real branch chain
+      const through = legOf.get(`${p.id}/through`);
+      const branch = legOf.get(`${p.id}/branch`);
+      for (const [leg, ed] of [['through', through], ['branch', branch]] as const) {
+        if (ed) out.push({ partId: ed.part.id, ownerId: p.id, leg, q: ed.q, spIn: ed.spIn, spOut: ed.spOut, loss: ed.loss });
+      }
+      walk(((p as TeePart).branch ?? []) as Part[]);
+    }
+  }
+  return out;
 }
 
 /** Run the dynamic surge model for a solved network (fan-driven only). */

@@ -1,5 +1,6 @@
 node_modules/
 dist/
-server/.venv/
-server/__pycache__/
+.DS_Store
 *.log
+.vite/
+.pytest_cache/

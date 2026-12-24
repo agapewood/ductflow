@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Viewport from './viewer/Viewport';
 import Palette from './ui/Palette';
 import Inspector from './ui/Inspector';
@@ -10,11 +10,7 @@ import { solveNetwork, solveNetworkFull } from './core/solver';
 import { cssRamp } from './viewer/sweep';
 import { fmt, pressureUnitLabel, toDisplayPressure } from './core/units';
 
-type VerifyState =
-  | { state: 'idle' }
-  | { state: 'busy' }
-  | { state: 'ok'; msg: string }
-  | { state: 'err'; msg: string };
+
 
 export default function App() {
   const parts = useStore((s) => s.parts);
@@ -30,7 +26,6 @@ export default function App() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [fitSignal, setFitSignal] = useState(0);
-  const [verify, setVerify] = useState<VerifyState>({ state: 'idle' });
 
   const anchorIndex = useMemo(() => {
     if (!anchorId) return 0;
@@ -45,11 +40,6 @@ export default function App() {
   const result = useMemo(() => solveNetworkFull(parts, air), [parts, air]);
   const runLength = useMemo(() => chainLength(placed), [placed]);
   const pu = pressureUnitLabel(unit);
-
-  // a Python result only describes the network it was run on
-  useEffect(() => {
-    setVerify((v) => (v.state === 'ok' ? { state: 'idle' } : v));
-  }, [parts, air]);
 
   const saveRun = () => {
     const data = JSON.stringify({ version: 2, startDir, anchorId, parts, air }, null, 2);
@@ -71,38 +61,6 @@ export default function App() {
       }
     } catch {
       /* not a run file — ignore */
-    }
-  };
-
-  const runVerify = async () => {    setVerify({ state: 'busy' });
-    try {
-      const res = await fetch('/api/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          parts,
-          air,
-          browser: {
-            q: result.q,
-            requiredSp: result.requiredSp,
-            parts: result.parts.map((r) => ({ id: r.id, loss: r.loss, spOut: r.spOut, k: r.k, re: r.re })),
-          },
-        }),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
-      if (data.unverified) {
-        setVerify({ state: 'err', msg: data.summary });
-      } else if (data.ok === false) {
-        setVerify({ state: 'err', msg: data.summary || 'Python cross-check FAILED — solvers disagree.' });
-      } else {
-        setVerify({ state: 'ok', msg: data.summary });
-      }
-    } catch (e: any) {
-      setVerify({
-        state: 'err',
-        msg: 'Python verifier offline — start it with server/run_server.ps1',
-      });
     }
   };
 
@@ -136,9 +94,6 @@ export default function App() {
           ))}
         </div>
 
-        <button className="ghost" onClick={runVerify} disabled={verify.state === 'busy'}>
-          {verify.state === 'busy' ? 'Checking…' : 'Verify with Python'}
-        </button>
         <button className="ghost" onClick={saveRun} title="Download this run as JSON">
           Save
         </button>
@@ -167,21 +122,6 @@ export default function App() {
           Reset
         </button>
       </header>
-
-      {verify.state !== 'idle' && (
-        <div className={`verifybar ${verify.state}`}>
-          <span>
-            {verify.state === 'busy'
-              ? 'Running the Python cross-check…'
-              : verify.state === 'ok'
-              ? `Python cross-check: ${verify.msg}`
-              : verify.msg}
-          </span>
-          {verify.state !== 'busy' && (
-            <button onClick={() => setVerify({ state: 'idle' })}>×</button>
-          )}
-        </div>
-      )}
 
       <main>
         <aside className="left">

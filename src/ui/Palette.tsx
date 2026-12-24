@@ -95,12 +95,9 @@ export default function Palette() {
   const insertAfter = useStore((s) => s.insertAfter);
   const selectedId = useStore((s) => s.selectedId);
   const hasParts = useStore((s) => s.parts.length > 0);
-  const branchTargetId = useStore((s) => s.branchTargetId);
-  const setBranchTarget = useStore((s) => s.setBranchTarget);
+  const branchTarget = useStore((s) => s.branchTarget);
   const parts = useStore((s) => s.parts);
   const [mode, setMode] = useState<'end' | 'after'>('end');
-
-  const branchTee = branchTargetId ? parts.find((p) => p.id === branchTargetId) : undefined;
 
   const place = (type: PartType) => {
     if (mode === 'after' && selectedId) insertAfter(selectedId, type);
@@ -110,25 +107,35 @@ export default function Palette() {
   const Btn = ({ type, label, sub }: { type: PartType; label: string; sub: string }) => {
     const isSourceType = type === 'axial' || type === 'centrifugal' || type === 'pressure';
     const mainHasSource = parts.some((p) => p.type === 'axial' || p.type === 'centrifugal' || p.type === 'pressure');
-    // Block what the solver cannot represent (Grok UI refusals):
-    //  - a second source (main run or branch): the solver doesn't solve multi-source
-    //  - a nested tee/wye on a branch (recursion not implemented)
+    // Block ONLY what the solver cannot represent:
+    //  - a second source (the model is single-source)
     //  - a tee/wye as the very first part (open inlet has no edge into it)
+    // A tee/wye INSIDE a branch is allowed — that is a nested branch, and the
+    // solver now builds it recursively (test_nested.ts).
+    const onBranch = branchTarget.length > 0;
     const blocked =
-      (isSourceType && (branchTee ? true : mainHasSource))
-      || (branchTee && (type === 'tee' || type === 'wye'))
-      || (!branchTee && (type === 'tee' || type === 'wye') && parts.length === 0);
+      (isSourceType && (onBranch || mainHasSource))
+      || (type === 'tee' || type === 'wye') && !onBranch && parts.length === 0;
     return (
       <button
         className="part-btn"
         onClick={() => place(type)}
         disabled={!!blocked}
-        title={blocked ? 'Not supported on a branch in this version' : `${label} — ${sub}`}
+        draggable={!blocked}
+        onDragStart={(e) => {
+          // dragging a palette item onto a branch block adds it THERE
+          e.dataTransfer.setData(
+            'application/x-ductflow-new',
+            JSON.stringify({ type, fromPath: [] })
+          );
+          e.dataTransfer.effectAllowed = 'copy';
+        }}
+        title={blocked ? 'Not supported here — one source, and no junction as the first part' : `${label} — ${sub}`}
       >
         <span className="part-icon">{ICONS[type]}</span>
         <span className="part-text">
           <strong>{label}</strong>
-          <small>{blocked ? 'not on a branch' : sub}</small>
+          <small>{blocked ? (isSourceType ? 'one source only' : 'needs duct upstream') : sub}</small>
         </span>
         <span className="plus">+</span>
       </button>
@@ -153,17 +160,10 @@ export default function Palette() {
         </div>
       </div>
 
-      {/* Always show WHERE new fittings go, and a one-click way back to the trunk. */}
-      <div className={`add-context ${branchTee ? 'on-branch' : ''}`}>
-        {branchTee ? (
-          <>
-            <span>Adding to <strong>{branchTee.name} branch</strong></span>
-            <button className="linkish" onClick={() => setBranchTarget(null)}>back to main run</button>
-          </>
-        ) : (
-          <span>Adding to <strong>main run</strong></span>
-        )}
-      </div>
+      {/* WHERE new fittings go. A dropdown listing every run and branch, so the
+          target is always visible and always reachable — the old one-line tray
+          was easy to miss and made "add to a branch" feel broken. */}
+      <AddTargetSelect />
 
       <h4 className="group-title">Source</h4>
       <div className="part-list">
@@ -187,8 +187,56 @@ export default function Palette() {
   );
 }
 
-function InletDir() {
-  const startDir = useStore((s) => s.startDir);
+/**
+ * Enumerate every place a fitting can be added: the main run plus each branch
+ * chain, at any nesting depth. Addresses are the junction-id paths the store uses.
+ */
+function addTargets(parts: any[]): { path: string[]; label: string }[] {
+  const out: { path: string[]; label: string }[] = [{ path: [], label: 'Main run' }];
+  const walk = (chain: any[], prefix: string[], names: string[]) => {
+    for (const p of chain) {
+      if (p.type !== 'tee' && p.type !== 'wye') continue;
+      const here = [...prefix, p.id];
+      const label = `${[...names, p.name].join(' › ')} branch`;
+      out.push({ path: here, label });
+      walk(p.branch ?? [], here, [...names, p.name]);
+    }
+  };
+  walk(parts, [], []);
+  return out;
+}
+
+function AddTargetSelect() {
+  const parts = useStore((s) => s.parts);
+  const branchTarget = useStore((s) => s.branchTarget);
+  const setBranchTargetByPath = useStore((s) => s.setBranchTargetByPath);
+  const targets = addTargets(parts as any[]);
+  const key = branchTarget.join('/');
+  const known = targets.some((t) => t.path.join('/') === key);
+
+  return (
+    <div className={`add-context ${branchTarget.length ? 'on-branch' : ''}`}>
+      <label className="add-target">
+        <span>Add fittings to</span>
+        <select
+          value={known ? key : ''}
+          onChange={(e) => {
+            const hit = targets.find((t) => t.path.join('/') === e.target.value);
+            setBranchTargetByPath(hit ? hit.path : []);
+          }}
+        >
+          {targets.map((t) => (
+            <option key={t.path.join('/') || 'trunk'} value={t.path.join('/')}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+function InletDir() {  const startDir = useStore((s) => s.startDir);
   const setStartDir = useStore((s) => s.setStartDir);
   const anchorId = useStore((s) => s.anchorId);
   return (
@@ -217,10 +265,7 @@ function ChainList() {
   const move = useStore((s) => s.move);
   const reorder = useStore((s) => s.reorder);
   const anchorId = useStore((s) => s.anchorId);
-  const branchTargetId = useStore((s) => s.branchTargetId);
-  const setBranchTarget = useStore((s) => s.setBranchTarget);
-  const setBranchEnd = useStore((s) => s.setBranchEnd);
-  const removeBranchPart = useStore((s) => s.removeBranchPart);
+  const branchTarget = useStore((s) => s.branchTarget);
   const [open, setOpen] = useState(true);
   const [dragId, setDragId] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ index: number; before: boolean } | null>(null);
@@ -275,6 +320,8 @@ function ChainList() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const samePath = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
   return (
     <div className="chain">
       <button className="chain-head" onClick={() => setOpen((o) => !o)}>
@@ -285,8 +332,6 @@ function ChainList() {
         <ol className="chain-list" ref={listRef}>
           {parts.map((p, i) => {
             const isJunction = p.type === 'tee' || p.type === 'wye';
-            const br: any[] = isJunction ? ((p as any).branch ?? []) : [];
-            const end = (p as any).branchEnd ?? 'open';
             return (
               <li key={p.id} className="chain-group">
                 <div
@@ -304,7 +349,9 @@ function ChainList() {
                   <span className="cname">
                     <strong>
                       {anchorId === p.id && <span className="pinmark" title="Pinned in space">📌 </span>}
-                      {branchTargetId === p.id && <span className="pinmark" title="New fittings go to this branch">◎ </span>}
+                      {branchTarget[branchTarget.length - 1] === p.id && (
+                        <span className="pinmark" title="New fittings go to this branch">◎ </span>
+                      )}
                       {p.name}
                     </strong>
                     <small>{partTypeLabel(p)}</small>
@@ -317,45 +364,160 @@ function ChainList() {
                 </div>
 
                 {isJunction && (
-                  <div className="branch-block">
-                    <div
-                      className={`branch-head ${branchTargetId === p.id ? 'target' : ''}`}
-                      onClick={() => { setBranchTarget(p.id); select(p.id); }}
-                      title="Select to add fittings to this branch"
-                    >
-                      <span>↳ branch{branchTargetId === p.id ? ' · adding here' : ''}</span>
-                      <select
-                        value={end}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setBranchEnd(p.id, e.target.value as 'open' | 'cap')}
-                      >
-                        <option value="open">open to room</option>
-                        <option value="cap">sealed cap</option>
-                      </select>
-                    </div>
-                    {br.length === 0 ? (
-                      <div className="branch-empty">stub {Math.round((p as any).branchLength)}″ (add a fitting to build a real branch)</div>
-                    ) : (
-                      <ol className="branch-list">
-                        {br.map((bp, bi) => (
-                          <li key={bp.id} className="branch-row" onClick={() => { setBranchTarget(p.id); select(bp.id); }}>
-                            <span className="idx">{bi}</span>
-                            <span className="cname">
-                              <strong>{bp.name}</strong>
-                              <small>{partTypeLabel(bp)}</small>
-                            </span>
-                            <span className="cbtns">
-                              <button title="Remove from branch" onClick={(e) => { e.stopPropagation(); removeBranchPart(p.id, bp.id); }}>×</button>
-                            </span>
-                          </li>
-                        ))}
-                      </ol>
-                    )}
-                  </div>
+                  <BranchBlock
+                    owner={p}
+                    path={[p.id]}
+                    depth={0}
+                    branchTarget={branchTarget}
+                    selectedId={selectedId}
+                    select={select}
+                  />
                 )}
               </li>
             );
           })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One branch chain, rendered recursively so a tee inside a branch shows its own
+ * sub-branch (nested branches). Each block is also a DROP TARGET: dragging a
+ * fitting from the palette or another row onto it moves it into that branch.
+ */
+function BranchBlock({
+  owner,
+  path,
+  depth,
+  branchTarget,
+  selectedId,
+  select,
+}: {
+  owner: any;
+  path: string[];
+  depth: number;
+  branchTarget: string[];
+  selectedId: string | null;
+  select: (id: string | null) => void;
+}) {
+  const setBranchTargetByPath = useStore((s) => s.setBranchTargetByPath);
+  const removeBranchPart = useStore((s) => s.removeBranchPart);
+  const addBranchPart = useStore((s) => s.addBranchPart);
+  const updateBranchPart = useStore((s) => s.updateBranchPart);
+  const setBranchEndByPath = useStore((s) => s.setBranchEnd);
+  const moveToBranch = useStore((s) => s.moveToBranch);
+  const [hover, setHover] = useState(false);
+  const br: any[] = owner.branch ?? [];
+  const end = owner.branchEnd ?? 'open';
+  const isTarget =
+    branchTarget.length === path.length && branchTarget.every((x, i) => x === path[i]);
+
+  return (
+    <div
+      className={`branch-block ${hover ? 'drop-target' : ''}`}
+      style={{ marginLeft: depth * 12 }}
+      onDragOver={(e) => {
+        // accept both an existing fitting (move) and a palette item (add here)
+        if (
+          !e.dataTransfer.types.includes('application/x-ductflow-part') &&
+          !e.dataTransfer.types.includes('application/x-ductflow-new')
+        ) return;
+        e.preventDefault();
+        setHover(true);
+      }}
+      onDragLeave={() => setHover(false)}
+      onDrop={(e) => {
+        setHover(false);
+        const moving = e.dataTransfer.getData('application/x-ductflow-part');
+        const fresh = e.dataTransfer.getData('application/x-ductflow-new');
+        if (!moving && !fresh) return;
+        e.preventDefault();
+        // MUST stop here: branch blocks are nested in the DOM, so without this the
+        // drop also fires on every ancestor block and adds a copy at each level.
+        e.stopPropagation();
+        try {
+          if (moving) {
+            const { partId, fromPath } = JSON.parse(moving) as { partId: string; fromPath: string[] };
+            moveToBranch(fromPath, partId, path);
+          } else {
+            const { type } = JSON.parse(fresh) as { type: PartType };
+            addBranchPart(path, type);
+          }
+          // full address, not just the last id — a nested target needs the whole path
+          setBranchTargetByPath(path);
+        } catch {
+          /* ignore malformed payloads */
+        }
+      }}
+    >
+      <div
+        className={`branch-head ${isTarget ? 'target' : ''}`}
+        onClick={() => { setBranchTargetByPath(path); select(owner.id); }}
+        title="Select to add fittings to this branch"
+      >
+        <span>↳ branch{isTarget ? ' · adding here' : ''}</span>
+        <select
+          value={end}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => setBranchEndByPath(path, e.target.value as 'open' | 'cap')}
+        >
+          <option value="open">open to room</option>
+          <option value="cap">sealed cap</option>
+        </select>
+      </div>
+      {br.length === 0 ? (
+        <div className="branch-empty">
+          stub {Math.round(owner.branchLength ?? 0)}″ — add a fitting, or drag one here
+        </div>
+      ) : (
+        <ol className="branch-list">
+          {br.map((bp, bi) => (
+            <li key={bp.id}>
+              <div
+                className={`branch-row ${bp.id === selectedId ? 'sel' : ''}`}
+                onClick={() => { setBranchTargetByPath(path); select(bp.id); }}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(
+                    'application/x-ductflow-part',
+                    JSON.stringify({ partId: bp.id, fromPath: path })
+                  );
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+              >
+                <span className="idx">{bi}</span>
+                <span className="cname">
+                  <strong>{bp.name}</strong>
+                  <small>{partTypeLabel(bp)}</small>
+                </span>
+                <span className="cbtns">
+                  <button
+                    title="Edit branch diameter"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const d = Math.round(((bp.diameter ?? 6) + 1) * 2) / 2;
+                      updateBranchPart(path, bp.id, { diameter: d } as any);
+                    }}
+                  >
+                    ⌀
+                  </button>
+                  <button title="Remove from branch" onClick={(e) => { e.stopPropagation(); removeBranchPart(path, bp.id); }}>×</button>
+                </span>
+              </div>
+              {(bp.type === 'tee' || bp.type === 'wye') && (
+                <BranchBlock
+                  owner={bp}
+                  path={[...path, bp.id]}
+                  depth={depth + 1}
+                  branchTarget={branchTarget}
+                  selectedId={selectedId}
+                  select={select}
+                />
+              )}
+            </li>
+          ))}
         </ol>
       )}
     </div>

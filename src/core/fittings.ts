@@ -252,6 +252,44 @@ export function teeK(
 }
 
 /**
+ * Converging (suction) tee / wye loss — a CONFLUENCE, not a split.
+ *
+ * In an extractor two streams merge into one, so ASHRAE 5-22 / 5-23 (both
+ * DIVERGING: one stream split into two) must not be used. In particular their
+ * through-leg "static regain" (a negative K at low split) is meaningless for a
+ * merge, and applying the diverging basis conversion to a converging flow
+ * inflates the branch K on the tap nearest the fan — which inverted the drop
+ * split in the suction regression.
+ *
+ * CONSERVATIVE INTERIM MODEL (flagged, not a transcribed table):
+ *   - straight (combined, downstream) leg: a 90° side stream enters the main with
+ *     no axial momentum and must be accelerated to the combined velocity, so a
+ *     momentum balance gives ζ_s = 1 − (Q_s/Q_c)² = 1 − (1 − x)², where
+ *     x = Q_branch/Q_total. Always ≥ 0 (no static regain in a merge).
+ *   - side / branch leg: flat constant 1.0 on the downstream basis. A wrong
+ *     curve is worse than a flagged constant; real converging branch C values
+ *     (ASHRAE DFDB ED5 class, Idelchik diagrams 7-20 / 7-29) still need to be
+ *     transcribed and will replace this.
+ *
+ * Reference velocity pressure is the DOWNSTREAM COMBINED leg (the flow after the
+ * merge), unlike 5-22's upstream common. `split` is Q_branch / Q_total.
+ */
+export function convergingTeeK(
+  commonDiameterIn: number,
+  branchDiameterIn: number,
+  branchFraction: number
+): { kStraight: number; kBranch: number; areaRatio: number; notes: string[] } {
+  const notes: string[] = [];
+  const dc = Math.max(0.5, commonDiameterIn);
+  const db = Math.max(0.5, branchDiameterIn);
+  const areaRatio = (db * db) / (dc * dc);
+  const x = Math.max(0.01, Math.min(0.99, branchFraction));
+  const kStraight = Math.max(0, 1 - (1 - x) * (1 - x));
+  const kBranch = 1.0;
+  notes.push('Converging (suction) tee: momentum straight-leg model + flat branch C = 1.0, referenced to the downstream combined leg. Interim — replace with transcribed ED5 / Idelchik 7-29 coefficients.');
+  return { kStraight, kBranch, areaRatio, notes };
+}
+/**
  * Wye (acute-angle branch) diverging loss — ASHRAE supplement fitting 5-23
  * (Idelchik Diagram 7-21), common-leg VP basis. Published for 30° and 45°.
  * Between/around those we interpolate; below 30° we clamp to 30° (no published

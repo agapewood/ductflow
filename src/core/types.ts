@@ -24,6 +24,20 @@ export interface AirSettings {
   material: MaterialKey;
   /** inlet loss coefficient at the source intake: 0.05 bellmouth, 0.5 sharp */
   entranceK: number;
+  /**
+   * Which way the system moves air.
+   *
+   * 'supply' (default): the fan pushes. The trunk's start is the open inlet, and
+   *   every branch/trunk discharge vents to the room.
+   * 'exhaust': the fan pulls. The open ends (drops, hoods, grilles) are INLETS
+   *   bringing room air in, and the trunk's far end is the exhaust outlet. Each
+   *   open mouth then carries its own entrance loss instead of one entrance at
+   *   the trunk start, and the exhaust outlet loses its exit velocity pressure.
+   *
+   * Without this the solver silently treats a shop extractor as a blower: the
+   * drops read a few percent of the flow instead of carrying balanced inlet air.
+   */
+  flowMode?: 'supply' | 'exhaust';
   /** optional uniform override of the pressure color scale (in. w.g.) */
   scaleMode: 'auto' | 'manual';
   scaleMin: number;
@@ -133,6 +147,13 @@ export interface TeePart extends PartBase {
   /** angle between the branch and the through line, degrees */
   branchAngle: number;
   /**
+   * Mirror the branch to the other side of the trunk (local -Y instead of +Y).
+   * A pure orientation change: the branch angle magnitude and therefore the loss
+   * coefficient are unchanged, so a flip never moves the numbers — it only puts
+   * the leg where the real installation needs it.
+   */
+  branchFlip?: boolean;
+  /**
    * Optional REAL branch run: an ordered list of fittings off the tee's branch
    * port, ending at `branchEnd`. When present this REPLACES the default stub, so
    * the branch can be a real duct (straights, elbows, cones, dampers) to a known
@@ -159,6 +180,8 @@ export interface WyePart extends PartBase {
   branchLength: number;
   /** angle between the branch and the main line, degrees (e.g. 30, 45) */
   branchAngle: number;
+  /** mirror the branch to the other side of the main line (see TeePart) */
+  branchFlip?: boolean;
   /** optional REAL branch run (see TeePart.branch) */
   branch?: Part[];
   /** how the branch run terminates (default 'open' if branch present) */

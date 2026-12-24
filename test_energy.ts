@@ -45,9 +45,14 @@ function energyClosure(label: string, parts: Part[]) {
   //   fan rise == (suction-side loss) + (discharge-side through loss)
   const fanIdx = n.edges.indexOf(fan);
   const vpOf = (q: number, d: number) => 0.5 * 0.075 * Math.pow((Math.abs(q) / (Math.PI * (d / 24) ** 2)) / 60, 2) / 32.174 / 5.2022;
-  // full head of a leg = loss + exit VP if it ends open (spOut≈0), else just loss
+  // full head of a leg = loss + exit VP if it ends open (spOut≈0), + entrance K·VP
+  // if it starts at an open mouth (the room feeds it). Both terminal terms are part
+  // of the edge's head now, so the path must include them to close the balance.
+  const entranceK = 0.5; // AIR.entranceK in this suite
   const headOf = (e: (typeof n.edges)[number]) =>
-    e.loss + (Math.abs(e.spOut) < 1e-4 ? vpOf(e.q, e.dOut) : 0);
+    e.loss +
+    (Math.abs(e.spOut) < 1e-4 ? vpOf(e.q, e.dOut) : 0) +
+    (Math.abs(e.spIn) < 1e-4 ? entranceK * vpOf(e.q, e.dIn) : 0);
   const suctionLoss = n.edges.filter((e, idx) => idx < fanIdx).reduce((s, e) => s + headOf(e), 0);
   const dischargeThroughLoss = n.edges
     .filter((e, idx) => idx > fanIdx && e !== br)

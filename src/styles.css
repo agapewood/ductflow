@@ -86,16 +86,6 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; }
 .seg.axisseg button { padding: 4px 4px; font-size: 10px; flex: 1; }
 .inlet-dir { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 
-.verifybar {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; padding: 7px 14px; font-size: 12px;
-  border-bottom: 1px solid var(--line);
-  background: #0c1a26;
-}
-.verifybar.ok { background: #0c2118; color: #b7f0cf; }
-.verifybar.err { background: #24140f; color: #ffcdbd; }
-.verifybar button { background: none; border: 0; font-size: 16px; color: inherit; }
-
 /* ---------- layout ---------- */
 main {
   flex: 1;
@@ -424,3 +414,23 @@ input[type="range"]::-moz-range-thumb {
 }
 .add-context.on-branch { background: #2a2410; border-color: #6b5a1f; color: #ffc55c; }
 .add-context a, .add-context .linkish { color: inherit; opacity: .85; }
+/* target picker: always-visible dropdown of every run and branch */.add-target {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  font-size: 11px; letter-spacing: .02em;
+}
+.add-target > span { white-space: nowrap; opacity: .9; }
+.add-target select {
+  flex: 1 1 auto; min-width: 0;
+  background: #0b141d; color: inherit; font: inherit;
+  border: 1px solid currentColor; border-radius: 5px;
+  padding: 3px 6px; opacity: .95;
+}
+.add-target select:focus { outline: 1px solid var(--accent2); }
+
+/* branch flip toggle */
+.flip-toggle {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 8px; font-size: 12px; color: var(--fg);
+  cursor: pointer; user-select: none;
+}
+.flip-toggle input { accent-color: var(--accent2); width: 14px; height: 14px; }

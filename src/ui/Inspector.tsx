@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useStore } from '../core/store';
+import { useStore, findDeep, pathToPart } from '../core/store';
 import type { CapPart, ConePart, DamperPart, ElbowPart, FanPart, Part, PressureSourcePart, StraightPart, TeePart, WyePart } from '../core/types';
 import { coneK, elbowK, teeK, wyeK, damperK, capOrificeK, MATERIALS } from '../core/fittings';
 import { AXIS_DIRS, normalizeBend, partTypeLabel } from '../core/types';
@@ -12,10 +12,28 @@ export default function Inspector({ result, placed }: { result: SolveResult; pla
   const parts = useStore((s) => s.parts);
   const id = useStore((s) => s.selectedId);
   const update = useStore((s) => s.update);
+  const updateBranchPart = useStore((s) => s.updateBranchPart);
   const remove = useStore((s) => s.remove);
   const unit = useStore((s) => s.pressureUnit);
-  const part = parts.find((p) => p.id === id) ?? null;
+  // a branch fitting is not in `parts`, so look it up anywhere in the tree
+  const part = findDeep(parts, id ?? '') ?? null;
+  const onTrunk = parts.some((x) => x.id === part?.id);
   const pr = part ? result.parts.find((r) => r.id === part.id) : undefined;
+  // branch fittings are solved by the nodal solver: their numbers arrive via
+  // result.branchEdges instead of result.parts. A nested junction has no single
+  // edge, only its two legs, so gather those for the tee itself.
+  const ownEdge = part ? result.branchEdges?.find((b) => b.partId === part.id) : undefined;
+  const legThrough = part ? result.branchEdges?.find((b) => b.ownerId === part.id && b.leg === 'through') : undefined;
+  const legBranch = part ? result.branchEdges?.find((b) => b.ownerId === part.id && b.leg === 'branch') : undefined;
+  const brEdge = ownEdge ?? legThrough ?? legBranch;
+  // `update` only reaches the trunk. A fitting that lives inside a branch has to
+  // be patched through its owning chain, or the inspector's fields render but
+  // every edit is silently discarded.
+  const addr = part && !onTrunk ? pathToPart(parts, part.id) : null;
+  const patch =
+    part && addr
+      ? (p: Partial<Part>) => updateBranchPart(addr.path, part.id, p)
+      : update;
   const pu = pressureUnitLabel(unit);
   const p = (v: number) => fmt(toDisplayPressure(v, unit), unit === 'pa' ? 1 : 3);
 
@@ -58,13 +76,79 @@ export default function Inspector({ result, placed }: { result: SolveResult; pla
             </div>
           )}
 
+          {/* A fitting inside a branch has no trunk PartResult; show what the
+              nodal solve actually gave it, so a branch is never a black box. */}
+          {!pr && brEdge && part && (
+            <div className="flowstrip">
+              <div>
+                <span>{legThrough || legBranch ? 'Flow in' : 'Flow on this branch'}</span>
+                <strong>
+                  {fmt(
+                    legThrough || legBranch
+                      ? Math.abs(legThrough?.q ?? 0) + Math.abs(legBranch?.q ?? 0)
+                      : Math.abs(brEdge.q),
+                    0
+                  )}
+                </strong>
+                <em>CFM</em>
+              </div>
+              {legThrough && legBranch ? (
+                <>
+                  <div>
+                    <span>Through leg</span>
+                    <strong>{fmt(Math.abs(legThrough.q), 0)}</strong>
+                    <em>CFM</em>
+                  </div>
+                  <div>
+                    <span>Branch leg</span>
+                    <strong>{fmt(Math.abs(legBranch.q), 0)}</strong>
+                    <em>CFM</em>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <span>Static in → out</span>
+                    <strong>
+                      {p(brEdge.spIn)} → {p(brEdge.spOut)}
+                    </strong>
+                    <em>{pu}</em>
+                  </div>
+                  <div>
+                    <span>Loss</span>
+                    <strong>{p(brEdge.loss)}</strong>
+                    <em>{pu}</em>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {!pr && !brEdge && part && !onTrunk && (
+            <p className="muted small-pad">
+              No solved result for this branch fitting yet — it may be inside a sealed leg.
+            </p>
+          )}
+
           <div className="fields">
-            <PartFields part={part} update={update} result={result} placed={placed} />
+            <PartFields part={part} update={patch} result={result} placed={placed} />
           </div>
-          <RotationFields part={part} update={update} />
-          <button className="danger wide" onClick={() => remove(part.id)}>
-            Delete fitting
-          </button>
+          <RotationFields part={part} update={patch} />
+          {onTrunk ? (
+            <button className="danger wide" onClick={() => remove(part.id)}>
+              Delete fitting
+            </button>
+          ) : (
+            <button
+              className="danger wide"
+              onClick={() => {
+                // a branch fitting is removed through its owning chain
+                const path = pathToPart(parts, part.id);
+                if (path) useStore.getState().removeBranchPart(path.path, part.id);
+              }}
+            >
+              Remove from branch
+            </button>
+          )}
         </>
       ) : (
         <p className="muted small-pad">Select a fitting in the 3D view or the run list.</p>
@@ -323,6 +407,18 @@ function TeeFields({
       </small>
       <Num label="Branch length" value={part.branchLength} unit="in" step={3} min={1} onChange={(v) => set({ branchLength: v })} />
       <Num label="Branch angle" value={part.branchAngle} unit="deg" step={5} min={5} max={90} onChange={(v) => set({ branchAngle: v })} />
+      <label className="flip-toggle">
+        <input
+          type="checkbox"
+          checked={!!part.branchFlip}
+          onChange={(e) => set({ branchFlip: e.target.checked } as any)}
+        />
+        <span>Flip branch to the other side</span>
+      </label>
+      <p className="hint">
+        Flip mirrors the leg across the main line to match how it is installed. It does not change the
+        branch angle or the loss, so the solved numbers stay the same.
+      </p>
       <div className="derived">
         <div><span>Area ratio (branch/main)</span><strong>{info.areaRatio.toFixed(3)}</strong></div>
         <div><span>K through</span><strong>{info.kThrough.toFixed(3)}</strong></div>
@@ -334,7 +430,7 @@ function TeeFields({
       {/* live through/branch flow from the solver (tee PartResult carries it in notes) */}
       {(() => {
         const rec = result.parts.find((r) => r.id === part.id);
-        const flowNote = rec?.notes?.find((n) => /through .* branch/i.test(n));
+        const flowNote = rec?.notes?.find((n) => /^incoming /i.test(n));
         return flowNote ? <p className="flow-inline">{flowNote}</p> : null;
       })()}
       <p className="hint">
@@ -571,12 +667,22 @@ function AirPanel() {
             </select>
           </label>
           <label className="field">
-            <span className="field-label">Source intake</span>
+            <span className="field-label">Flow direction</span>
+            <select value={air.flowMode ?? 'supply'} onChange={(e) => setAir({ flowMode: e.target.value as 'supply' | 'exhaust' })}>
+              <option value="supply">Supply — fan pushes, ends discharge</option>
+              <option value="exhaust">Exhaust — fan pulls, drops are pickups</option>
+            </select>
+          </label>
+          <label className="field">
+            <span className="field-label">{(air.flowMode ?? 'supply') === 'exhaust' ? 'Pickup / hood entry' : 'Source intake'}</span>
             <select value={air.entranceK} onChange={(e) => setAir({ entranceK: Number(e.target.value) })}>
               <option value={0.5}>Sharp-edged opening (K 0.5)</option>
               <option value={0.2}>Rounded (K 0.2)</option>
               <option value={0.05}>Bellmouth (K 0.05)</option>
             </select>
+            {(air.flowMode ?? 'supply') === 'exhaust' && (
+              <small className="muted">A pickup bellmouth is K ≈ 0.05; a bare pipe end is K ≈ 0.9.</small>
+            )}
           </label>
         </div>
       )}
