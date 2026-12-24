@@ -52,8 +52,8 @@ export function hydraulicsOf(part: Part): Hydraulics {
       return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: Math.max(0, part.length), k: 0, dRefIn: part.diameter, notes: [] };
     case 'elbow': {
       const e = elbowK(part.diameter, part.angle, part.kind, part.insideRadius);
-      const arcIn = e.centerlineRadiusIn * deg2rad(part.angle);
-      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: arcIn, k: e.k, dRefIn: part.diameter, notes: e.notes };
+      // ASHRAE K already includes the bend; do not add arc friction on top.
+      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: 0, k: e.k, dRefIn: part.diameter, notes: e.notes };
     }
     case 'cone': {
       const c = coneK(part.diameterIn, part.diameterOut, part.length);

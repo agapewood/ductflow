@@ -158,8 +158,8 @@ def hydraulics(part: dict) -> dict:
     if t == "elbow":
         d = float(part["diameter"])
         k, r_center = elbow_k(d, float(part["angle"]), part["kind"], float(part["insideRadius"]))
-        arc = r_center * math.radians(float(part["angle"]))
-        return {"dIn": d, "dOut": d, "lengthIn": arc, "k": k, "dRef": d}
+        # ASHRAE elbow K already includes the bend loss; do not add arc friction.
+        return {"dIn": d, "dOut": d, "lengthIn": 0.0, "k": k, "dRef": d}
     if t == "cone":
         din, dout = float(part["diameterIn"]), float(part["diameterOut"])
         k, _, _, _ = cone_k(din, dout, float(part["length"]))

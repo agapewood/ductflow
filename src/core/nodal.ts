@@ -63,7 +63,9 @@ export function hydraulics(part: Part): EdgeHydraulics {
     }
     case 'elbow': {
       const e = elbowK(part.diameter, part.angle, part.kind, part.insideRadius);
-      return { dIn: part.diameter, dOut: part.diameter, lengthIn: e.centerlineRadiusIn * deg2rad(part.angle), k: e.k, dRefIn: part.diameter };
+      // The ASHRAE elbow K ALREADY includes the bend loss. Adding arc-length
+      // friction on top double-counts (~+20% per sweep at R/D 1.5), so lengthIn = 0.
+      return { dIn: part.diameter, dOut: part.diameter, lengthIn: 0, k: e.k, dRefIn: part.diameter };
     }
     case 'cone': {
       const c = coneK(part.diameterIn, part.diameterOut, part.length);

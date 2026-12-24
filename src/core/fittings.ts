@@ -244,6 +244,7 @@ export function teeK(
   const kThrough = tableInterp(TEE_THROUGH, areaRatio, x);
   if (kThrough < 0) notes.push('Main-leg loss is negative — static regain in the through leg (ASHRAE 5-22 allows this).');
   if (areaRatio > 1.5) notes.push('Branch area well above the tabulated range — loss extrapolated.');
+  if (areaRatio < 0.4) notes.push(`Branch/main area ratio ${areaRatio.toFixed(2)} is below the tabulated 0.5 row — a small tap like this is common but the K is extrapolated (±20%).`);
   if (x > 0.8) notes.push(`Branch takes ${(x * 100).toFixed(0)}% of the flow — the through leg is nearly stagnant.`);
   notes.push('ASHRAE 5-22 basis: common-leg velocity pressure (converted to leg basis by the solver).');
 
@@ -300,14 +301,20 @@ export function wyeK(
     const t = (theta - 30) / 15;
     kBranch = bAt30 + (bAt45 - bAt30) * t;
   }
-  // split dependence: ASHRAE 5-23 is printed at Q_b/Q_c = 0.5; scale mildly with split
+  // split dependence: ASHRAE 5-23 is tabulated at Q_b/Q_c = 0.5. The 0.6+0.8x
+  // scale below is an INTERPOLATION away from that point, not published data —
+  // so say so, and warn when the split is far from 0.5 where it is least reliable.
   const x = Math.max(0.1, Math.min(0.9, branchFraction));
   const splitFactor = 0.6 + 0.8 * x; // ~1.0 at x=0.5
   kBranch *= splitFactor;
+  if (Math.abs(x - 0.5) > 0.2) {
+    notes.push(`Branch split ${(x * 100).toFixed(0)}% is away from the tabulated ~50%; wye K here is an interpolation (±20%), not ASHRAE data.`);
+  }
 
-  // main leg: 5-23 gives small POSITIVE C_c,s (0–0.4); ~0.10 at V_s/V_c=0.5
+  // main (through) leg: 5-23 gives a small positive C_c,s (~0.1 at 50% split). A
+  // constant 0.10 is an approximation across split/area — flagged, not claimed exact.
   const kThrough = 0.10;
-  notes.push('ASHRAE 5-23 basis: common-leg velocity pressure; branch evaluated at 50% split then scaled.');
+  notes.push('ASHRAE 5-23 branch data at 30°/45°, ~50% split; through-K and off-50% scaling are approximations.');
   return { kThrough, kBranch, areaRatio, notes };
 }
 
