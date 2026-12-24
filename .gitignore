@@ -1,0 +1,5 @@
+node_modules/
+dist/
+server/.venv/
+server/__pycache__/
+*.log

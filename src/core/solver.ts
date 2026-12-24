@@ -1,0 +1,554 @@
+/**
+ * 1D incompressible duct-network solver.
+ *
+ * Model
+ * -----
+ * Flow is steady and incompressible (valid below ~0.3 Mach), and the run is a
+ * single series path, so CFM is identical at every station. Pressure devices
+ * (axial fan, centrifugal blower, fixed-pressure air source) may sit ANYWHERE
+ * in the run — not just at the inlet. That is what produces suction upstream
+ * and positive pressure downstream of a mid-run blower.
+ *
+ *   friction  Darcy-Weisbach:  dp = f (L/D) (rho v^2 / 2)
+ *   fittings  minor loss:      dp = K (rho v^2 / 2)
+ *   devices   total-pressure rise, taken as their static rise (constant bore)
+ *
+ * Boundary conditions: still air outside both open ends (total pressure = 0).
+ * The inlet therefore sits slightly below atmosphere (intake loss) and the
+ * discharge sits at 0 gauge with velocity pressure VP_n still in the stream.
+ * Marching forward from the inlet with those conditions gives the full static
+ * pressure profile, including negative pressure on the suction side.
+ */
+
+import type { AirSettings, FanPart, Part } from './types';
+import { isFan, isSource } from './types';
+import {
+  airDensity,
+  airViscosity,
+  inToFt,
+  velocityFpm,
+  velocityPressureInWg,
+} from './units';
+import { coneK, elbowK, frictionFactor, MATERIALS, deg2rad, damperK, capOrificeK } from './fittings';
+import { solveNodal } from './nodal';
+import { analyzeSurge, surgeInputsFromNetwork } from './surge';
+
+export interface Hydraulics {
+  id: string;
+  dIn: number;
+  dOut: number;
+  /** friction length along the centerline, inches */
+  lengthIn: number;
+  /** minor-loss coefficient */
+  k: number;
+  /** diameter used for Reynolds number and K velocity pressure */
+  dRefIn: number;
+  notes: string[];
+}
+
+export function hydraulicsOf(part: Part): Hydraulics {
+  switch (part.type) {
+    case 'straight':
+      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: Math.max(0, part.length), k: 0, dRefIn: part.diameter, notes: [] };
+    case 'elbow': {
+      const e = elbowK(part.diameter, part.angle, part.kind, part.insideRadius);
+      const arcIn = e.centerlineRadiusIn * deg2rad(part.angle);
+      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: arcIn, k: e.k, dRefIn: part.diameter, notes: e.notes };
+    }
+    case 'cone': {
+      const c = coneK(part.diameterIn, part.diameterOut, part.length);
+      return {
+        id: part.id,
+        dIn: part.diameterIn,
+        dOut: part.diameterOut,
+        lengthIn: Math.max(0, part.length),
+        k: c.k,
+        dRefIn: Math.min(part.diameterIn, part.diameterOut),
+        notes: c.notes,
+      };
+    }
+    case 'tee':
+    case 'wye': {
+      // the through leg; the branch is handled by the nodal solver
+      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: Math.max(1, part.branchDiameter), k: 0, dRefIn: part.diameter, notes: [] };
+    }
+    case 'damper': {
+      const d = damperK(part.diameter, part.closed);
+      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: Math.max(0, part.deadSpace), k: d.k, dRefIn: part.diameter, notes: d.notes };
+    }
+    case 'cap': {
+      if (part.holeDiameter > 0) {
+        const o = capOrificeK(part.diameter, part.holeDiameter);
+        return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: 0, k: o.k, dRefIn: part.diameter, notes: o.notes };
+      }
+      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: 0, k: 1e5, dRefIn: part.diameter, notes: ['Sealed cap'] };
+    }
+    default:
+      return { id: part.id, dIn: part.diameter, dOut: part.diameter, lengthIn: 0, k: 0, dRefIn: part.diameter, notes: [] };
+  }
+}
+
+export interface NodeResult {
+  index: number;
+  label: string;
+  diameter: number;
+  velocityFpm: number;
+  vp: number;
+  sp: number;
+  tp: number;
+}
+
+export interface PartResult {
+  id: string;
+  name: string;
+  type: Part['type'];
+  dIn: number;
+  dOut: number;
+  lengthIn: number;
+  k: number;
+  f: number;
+  re: number;
+  velocityFpm: number;
+  vpIn: number;
+  vpOut: number;
+  spIn: number;
+  spOut: number;
+  tpIn: number;
+  tpOut: number;
+  frictionLoss: number;
+  minorLoss: number;
+  loss: number;
+  /** static pressure rise added by a fan / air source, 0 for passive parts */
+  rise: number;
+  notes: string[];
+}
+
+export interface CurvePoint {
+  q: number;
+  sp: number;
+}
+
+export interface SolveResult {
+  q: number;
+  rho: number;
+  mu: number;
+  roughnessFt: number;
+  /** total static pressure rise the run needs from its devices, in. w.g. */
+  requiredSp: number;
+  /** total static pressure the devices deliver at the operating flow */
+  availableSp: number;
+  totalLoss: number;
+  maxVelocityFpm: number;
+  parts: PartResult[];
+  nodes: NodeResult[];
+  warnings: string[];
+  systemCurve: CurvePoint[];
+  fanCurve: CurvePoint[] | null;
+  operatingPoint: CurvePoint | null;
+  spMin: number;
+  spMax: number;
+  /** dynamic surge analysis (present when a fan drives the run) */
+  surge?: import('./surge').SurgeResult | null;
+}
+
+const EMPTY: SolveResult = {
+  q: 0, rho: 0.075, mu: 1.2e-5, roughnessFt: 0.0005,
+  requiredSp: 0, availableSp: 0, totalLoss: 0, maxVelocityFpm: 0,
+  parts: [], nodes: [], warnings: ['Add a source to start the run.'],
+  systemCurve: [], fanCurve: null, operatingPoint: null, spMin: 0, spMax: 0,
+};
+
+/** Fan static-pressure curve, in. w.g. Axial fans droop harder than centrifugal. */
+export function fanStaticAt(part: Part, q: number): number {
+  if (!isFan(part)) return part.type === 'pressure' ? part.pressure : 0;
+  const qn = Math.max(0, Math.min(1, q / Math.max(1e-6, part.maxCfm)));
+  const base = part.type === 'axial' ? 1 - Math.pow(qn, 1.8) : 1 - 0.25 * qn - 0.75 * Math.pow(qn, 2.2);
+  return Math.max(0, part.maxSp * base);
+}
+
+export function solveNetwork(parts: Part[], air: AirSettings): SolveResult {
+  if (parts.length === 0) return { ...EMPTY };
+  const devices = parts.filter(isSource);
+  if (devices.length === 0) {
+    return { ...EMPTY, warnings: ['Add a fan, blower or air source somewhere in the run.'] };
+  }
+
+  const rho = airDensity(air.tempF, air.altitudeFt);
+  const mu = airViscosity(air.tempF);
+  const roughnessFt = MATERIALS[air.material].roughnessFt;
+  const warnings: string[] = [];
+  const n = parts.length;
+  const hy = parts.map(hydraulicsOf);
+
+  const vpOf = (q: number, d: number) => velocityPressureInWg(velocityFpm(q, d), rho);
+
+  /** velocity pressure at every node: node i = inlet of part i, node n = outlet */
+  function nodeVp(q: number): number[] {
+    const arr: number[] = [vpOf(q, hy[0].dIn)];
+    for (let i = 1; i < n; i++) arr.push(vpOf(q, hy[i].dIn));
+    arr.push(vpOf(q, hy[n - 1].dOut));
+    return arr;
+  }
+
+  function partLoss(i: number, q: number) {
+    const h = hy[i];
+    const dMean = Math.max(0.05, (h.dIn + h.dOut) / 2);
+    const vMeanFpm = velocityFpm(q, dMean);
+    const re = (rho * (vMeanFpm / 60) * inToFt(dMean)) / mu;
+    const f = frictionFactor(re, roughnessFt / Math.max(1e-6, inToFt(dMean)));
+    const friction = f * (h.lengthIn / 12) / Math.max(1e-6, inToFt(dMean)) * vpOf(q, dMean);
+    const vRef = velocityFpm(q, h.dRefIn);
+    const minor = h.k * velocityPressureInWg(vRef, rho);
+    return { friction, minor, loss: friction + minor, f, re, vMeanFpm, vRefFpm: vRef };
+  }
+
+  /**
+   * Total static pressure the devices must add:
+   *   intake loss + all duct/fitting losses + discharge velocity pressure
+   * (the discharge velocity head is lost when the jet dumps into still air).
+   */
+  function requiredRise(q: number): number {
+    const vp = nodeVp(q);
+    let total = air.entranceK * vp[0] + vp[n];
+    for (let i = 0; i < n; i++) total += partLoss(i, q).loss;
+    return total;
+  }
+
+  function availableRise(q: number): number {
+    let total = 0;
+    for (const d of devices) {
+      total += d.type === 'pressure' ? d.pressure : fanStaticAt(d, q);
+    }
+    return total;
+  }
+
+  // ---- pick the flow ----
+  const cfmDevices = devices.filter((d): d is FanPart => isFan(d) && d.mode === 'cfm');
+  let q: number;
+  let operatingPoint: CurvePoint | null = null;
+
+  if (cfmDevices.length > 0) {
+    q = Math.max(0, cfmDevices[0].cfm);
+    if (cfmDevices.some((d) => Math.abs(d.cfm - q) > 0.5)) {
+      warnings.push('More than one fan is holding CFM with different setpoints — using the first one.');
+    }
+    operatingPoint = { q, sp: requiredRise(q) };
+  } else {
+    const qMaxHint = Math.max(200, ...devices.map((d) => (d.type === 'pressure' ? 200 : d.maxCfm)));
+    q = solveFlow(availableRise, requiredRise, qMaxHint);
+    operatingPoint = { q, sp: availableRise(q) };
+  }
+
+  // ---- distribute the required rise among the devices ----
+  const rises = new Map<string, number>();
+  let fixedRise = 0;
+  for (const d of devices) {
+    if (d.type === 'pressure') {
+      rises.set(d.id, d.pressure);
+      fixedRise += d.pressure;
+    } else if (d.mode === 'curve') {
+      const r = fanStaticAt(d, q);
+      rises.set(d.id, r);
+      fixedRise += r;
+    }
+  }
+  const residual = requiredRise(q) - fixedRise;
+  for (const d of cfmDevices) rises.set(d.id, residual / cfmDevices.length);
+
+  // ---- march forward from the open inlet ----
+  const vp = nodeVp(q);
+  const entranceLoss = air.entranceK * vp[0];
+  // still air outside -> TP = 0, so just inside the inlet TP = -intake loss
+  let tp = -entranceLoss;
+  let sp = tp - vp[0];
+
+  const spNode: number[] = [sp];
+  const tpNode: number[] = [tp];
+  const partRes: PartResult[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const pl = partLoss(i, q);
+    const rise = rises.get(parts[i].id) ?? 0;
+    // total pressure falls by the loss, then the device adds its rise
+    const tpOut = tp - pl.loss + rise;
+    const spOut = tpOut - vp[i + 1];
+    const vIn = velocityFpm(q, hy[i].dIn);
+    const vOut = velocityFpm(q, hy[i].dOut);
+
+    partRes.push({
+      id: parts[i].id,
+      name: parts[i].name,
+      type: parts[i].type,
+      dIn: hy[i].dIn,
+      dOut: hy[i].dOut,
+      lengthIn: hy[i].lengthIn,
+      k: hy[i].k,
+      f: pl.f,
+      re: pl.re,
+      velocityFpm: Math.max(vIn, vOut),
+      vpIn: vp[i],
+      vpOut: vp[i + 1],
+      spIn: sp,
+      spOut,
+      tpIn: tp,
+      tpOut,
+      frictionLoss: pl.friction,
+      minorLoss: pl.minor,
+      loss: pl.loss,
+      rise,
+      notes: hy[i].notes,
+    });
+
+    spNode.push(spOut);
+    tpNode.push(tpOut);
+    sp = spOut;
+    tp = tpOut;
+  }
+
+  const nodes: NodeResult[] = parts.map((p, i) => ({
+    index: i,
+    label: i === 0 ? 'Open inlet' : `${p.name} inlet`,
+    diameter: hy[i].dIn,
+    velocityFpm: velocityFpm(q, hy[i].dIn),
+    vp: vp[i],
+    sp: spNode[i],
+    tp: tpNode[i],
+  }));
+  nodes.push({
+    index: n,
+    label: 'Open discharge',
+    diameter: hy[n - 1].dOut,
+    velocityFpm: velocityFpm(q, hy[n - 1].dOut),
+    vp: vp[n],
+    sp: 0,
+    tp: vp[n],
+  });
+
+  const requiredSp = requiredRise(q);
+  const availableSp = availableRise(q);
+  const totalLoss = partRes.reduce((s, p) => s + p.loss, 0);
+  const maxVelocityFpm = Math.max(0, ...partRes.map((p) => p.velocityFpm));
+
+  // ---- diagnostics ----
+  for (let i = 1; i < n; i++) {
+    const prevOut = hy[i - 1].dOut;
+    const thisIn = hy[i].dIn;
+    if (Math.abs(prevOut - thisIn) > 0.05) {
+      warnings.push(
+        `${parts[i].name}: ${prevOut.toFixed(2)}" outlet meets ${thisIn.toFixed(2)}" inlet — abrupt mismatch is not counted as a fitting loss.`
+      );
+    }
+  }
+  if (cfmDevices.length > 0 && requiredSp > availableSp + 1e-4) {
+    warnings.push(
+      `Required ${requiredSp.toFixed(2)} in. w.g. exceeds what the fan delivers at ${q.toFixed(0)} CFM (${availableSp.toFixed(2)} in. w.g.). Lower the CFM or use a bigger fan.`
+    );
+  }
+  if (maxVelocityFpm > 2500) warnings.push(`${maxVelocityFpm.toFixed(0)} fpm is above the usual 2500 fpm noise/erosion limit.`);
+  if (maxVelocityFpm > 4000) warnings.push('Above 4000 fpm friction rises steeply — expect regeneration noise.');
+  if (requiredSp > 8) warnings.push('Static pressure above 8 in. w.g. is beyond typical single-fan HVAC practice.');
+  if (parts.length === 1) warnings.push('Only a device — add duct to see pressure change.');
+
+  const suction = Math.min(...spNode, 0);
+  if (suction < -2.5) {
+    warnings.push(
+      `Suction reaches ${suction.toFixed(2)} in. w.g. — check the duct/plenum collapse rating on the intake side.`
+    );
+  }
+  const deviceIndex = parts.findIndex(isSource);
+  if (deviceIndex > 0) {
+    warnings.push(
+      `Device is mid-run (position ${deviceIndex}): it draws suction on the upstream run and discharges into the downstream run.`
+    );
+  }
+
+  const spVals = nodes.map((x) => x.sp);
+  const spMin = Math.min(...spVals, 0);
+  const spMax = Math.max(...spVals, 0);
+
+  // ---- curves for the operating-point chart ----
+  const qMax = Math.max(100, q * 1.6, ...devices.map((d) => (d.type === 'pressure' ? 0 : d.maxCfm)));
+  const systemCurve: CurvePoint[] = [];
+  const N = 32;
+  for (let i = 0; i <= N; i++) {
+    const qq = (qMax * i) / N;
+    systemCurve.push({ q: qq, sp: requiredRise(qq) });
+  }
+  let fanCurve: CurvePoint[] | null = null;
+  if (devices.some(isFan)) {
+    fanCurve = [];
+    for (let i = 0; i <= N; i++) {
+      const qq = (qMax * i) / N;
+      fanCurve.push({ q: qq, sp: availableRise(qq) });
+    }
+  }
+
+  return {
+    q, rho, mu, roughnessFt,
+    requiredSp, availableSp, totalLoss, maxVelocityFpm,
+    parts: partRes, nodes, warnings,
+    systemCurve, fanCurve, operatingPoint,
+    spMin, spMax,
+    surge: null,
+  };
+}
+
+/**
+ * Solve available(q) = required(q).
+ * required rises with q; available falls (fan) or is flat (pressure source),
+ * so the root is unique. The upper bracket expands until it straddles it.
+ */
+function solveFlow(
+  available: (q: number) => number,
+  required: (q: number) => number,
+  qMaxHint: number
+): number {
+  const f = (q: number) => available(q) - required(q);
+  let hi = Math.max(10, qMaxHint);
+  let guard = 0;
+  while (f(hi) > 0 && guard++ < 40) hi *= 1.6;
+  if (f(hi) > 0) return hi;
+  let lo = 0;
+  for (let i = 0; i < 120; i++) {
+    const mid = (lo + hi) / 2;
+    if (f(mid) > 0) lo = mid;
+    else hi = mid;
+    if (hi - lo < 1e-7) break;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * Solve with the nodal (branching) solver and adapt the result to the flat
+ * `SolveResult` shape the viewport / results panels already consume.
+ *
+ * For series runs this is identical to `solveNetwork`. For a run containing a
+ * tee it uses the balanced branch flows and per-edge pressures from the nodal
+ * solve, so the 3D colouring, the table and the stats all reflect the branches.
+ *
+ * Synthetic tee legs (the through stub and the branch leg) are not real parts in
+ * the run list, so they are folded into their owning tee's PartResult as extra
+ * loss, keeping `parts[]` aligned 1:1 with the user's part list.
+ */
+export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
+  // Any of these fittings changes the network in a way the series march cannot
+  // represent: a branch (tee/wye) or a strongly non-linear obstruction (damper /
+  // cap). Route those to the nodal solver so a closed damper or a capped dead end
+  // actually affects the result (Grok item #3).
+  const needsNodal = parts.some(
+    (p) => p.type === 'tee' || p.type === 'wye' || p.type === 'damper' || p.type === 'cap'
+  );
+  if (!needsNodal) {
+    const s = solveNetwork(parts, air);
+    s.surge = computeSurge(parts, { q: s.q, requiredSp: s.requiredSp });
+    return s;
+  }
+
+  const n = solveNodal(parts, air);
+  // A sealed cap on the only exit leaves no steady path: the fan would deadhead.
+  // Say so plainly instead of reporting a convergence failure (Grok item #3).
+  const sealedOnlyExit =
+    parts.some((p) => p.type === 'cap' && (p as any).holeDiameter <= 0) &&
+    !n.converged &&
+    n.q < 1e-6;
+  if (sealedOnlyExit) {
+    n.converged = true;
+    n.warnings = n.warnings.filter((w) => !w.includes('did not fully converge'));
+    n.warnings.push('No steady flow: the run is dead-ended by a sealed cap, so the fan has nowhere to discharge. This is a stalled/blocked system, not a solvable airflow.');
+  }
+  const sys = solveNetwork(parts, air); // for system/fan curves the chart needs
+
+  // map part id -> nodal edge result (real parts only; synthetic legs share id)
+  const byId = new Map<string, any>();
+  const syntheticLossByTee = new Map<string, number>();
+  for (const e of n.edges as any[]) {
+    if (e.index >= 0) byId.set(e.part.id, e);
+    else if (e.teeOwner) {
+      syntheticLossByTee.set(e.teeOwner, (syntheticLossByTee.get(e.teeOwner) ?? 0) + (e.loss ?? 0));
+    }
+  }
+
+  const partRes: PartResult[] = parts.map((p) => {
+    const e = byId.get(p.id);
+    if (!e) {
+      // fall back to the series result for this part if nodal didn't mark it
+      const s = sys.parts.find((r) => r.id === p.id);
+      return s ?? {
+        id: p.id, name: p.name, type: p.type, dIn: 0, dOut: 0, lengthIn: 0, k: 0, f: 0, re: 0,
+        velocityFpm: 0, vpIn: 0, vpOut: 0, spIn: 0, spOut: 0, tpIn: 0, tpOut: 0,
+        frictionLoss: 0, minorLoss: 0, loss: 0, rise: 0, notes: [],
+      };
+    }
+    const extra = (p.type === 'tee' || p.type === 'wye') ? syntheticLossByTee.get(p.id) ?? 0 : 0;
+    const dRef = e.dIn || (p as any).diameter || 0;
+    return {
+      id: p.id,
+      name: p.name,
+      type: p.type,
+      dIn: e.dIn,
+      dOut: e.dOut,
+      lengthIn: 0,
+      k: extra,
+      f: e.f ?? 0,
+      re: e.re ?? 0,
+      velocityFpm: Math.max(e.vIn ?? 0, e.vOut ?? 0),
+      vpIn: velocityPressureInWg(e.vIn ?? 0, n.rho),
+      vpOut: velocityPressureInWg(e.vOut ?? 0, n.rho),
+      spIn: e.spIn ?? 0,
+      spOut: e.spOut ?? 0,
+      tpIn: (e.spIn ?? 0) + velocityPressureInWg(e.vIn ?? 0, n.rho),
+      tpOut: (e.spOut ?? 0) + velocityPressureInWg(e.vOut ?? 0, n.rho),
+      frictionLoss: e.loss ?? 0,
+      minorLoss: extra,
+      loss: (e.loss ?? 0) + extra,
+      rise: e.rise ?? 0,
+      notes: [],
+    };
+  });
+
+  const nodes: NodeResult[] = n.nodes.map((x, i) => ({
+    index: i,
+    label: x.label,
+    diameter: 0,
+    velocityFpm: n.q > 0 ? (n.maxVelocityFpm || 0) : 0,
+    vp: 0,
+    sp: x.p,
+    tp: x.p,
+  }));
+
+  return {
+    q: n.q,
+    rho: n.rho,
+    mu: n.mu,
+    roughnessFt: n.roughnessFt,
+    requiredSp: n.requiredSp,
+    availableSp: n.availableSp,
+    totalLoss: n.totalLoss,
+    maxVelocityFpm: n.maxVelocityFpm,
+    parts: partRes,
+    nodes,
+    // Chart: the system/fan curves are the series-equivalent shape (branching shifts
+    // them), so we mark the operating point at the NODAL flow and warn that the drawn
+    // curve ignores the split (Grok item #6). At least the dot matches the reported CFM.
+    warnings: parts.some((p) => p.type === 'tee' || p.type === 'wye')
+      ? [...n.warnings, 'The system/fan curve chart is the series-equivalent shape; the reported CFM is the branched (nodal) flow.']
+      : n.warnings,
+    systemCurve: sys.systemCurve,
+    fanCurve: sys.fanCurve,
+    operatingPoint: { q: n.q, sp: n.requiredSp },
+    spMin: n.spMin,
+    spMax: n.spMax,
+    surge: computeSurge(parts, n),
+  };
+}
+
+/** Run the dynamic surge model for a solved network (fan-driven only). */
+function computeSurge(parts: Part[], n: { q: number; requiredSp: number }) {
+  try {
+    const inp = surgeInputsFromNetwork(parts, n);
+    if (!inp) return null;
+    return analyzeSurge(inp);
+  } catch {
+    return null;
+  }
+}
