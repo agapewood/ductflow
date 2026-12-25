@@ -392,6 +392,8 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
           if (!strand) continue;
           const samples = strand.samples;
           let s = sArr[i];
+          // a parked particle (s < 0) has no strand position — leave it alone
+          if (!(s >= 0)) continue;
           let k = 0;
           while (k < samples.length - 2 && samples[k + 1].cum < s) k++;
           const v = samples[k].v;
@@ -922,7 +924,13 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
       }
     });
     for (; cursor < COUNT; cursor++) {
-      // no strands at all (empty run): park the extras at the origin
+      // Unused particles: park them far away AND mark them as trunk-strand so the
+      // animation loop does not drag them along a real duct (they used to sit at an
+      // uninitialised position that the loop then moved, showing stray dots).
+      strandOf[cursor] = 0;
+      sArr[cursor] = -1e9;
+      pos[cursor * 3] = 0;
+      pos[cursor * 3 + 1] = 0;
       pos[cursor * 3 + 2] = 0;
     }
     st.s = sArr;
@@ -940,13 +948,17 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
       }
       pg.setAttribute('color', new THREE.BufferAttribute(col, 3));
       const pm = new THREE.PointsMaterial({
-        size: 1.6,
+        size: 2.1,
         map: st.particleTex,
         transparent: true,
-        opacity: 0.62,
+        // Normal (not additive) blending: additive dots WASH OUT against a bright
+        // duct surface — which is what made a branch stub's particles invisible while
+        // the same dots read clearly over the dark background. Normal blending keeps
+        // them visible whatever colour the duct is behind them.
+        opacity: 0.95,
         depthWrite: false,
         depthTest: false,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         sizeAttenuation: true,
         vertexColors: true,
       });
