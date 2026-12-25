@@ -184,6 +184,15 @@ export default function Palette() {
         </button>
       </div>
 
+      {/* KNOWN ISSUE — intake manifold junctions (tee/wye on the suction side) are
+          not reliable yet. State it in the UI so a suction manifold split is never
+          mistaken for a result. */}
+      <div className="known-issue" role="note">
+        <strong>Known issue:</strong> a tee or wye used as an <b>intake manifold</b>{' '}
+        (suction-side junction) can give wrong or zero diversion when a leg is capped.
+        Discharge-side junctions are fine. Treat intake-manifold splits as estimates.
+      </div>
+
       {/* WHERE new fittings go. A dropdown listing every run and branch, so the
           target is always visible and always reachable — the old one-line tray
           was easy to miss and made "add to a branch" feel broken. */}

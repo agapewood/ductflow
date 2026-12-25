@@ -247,6 +247,27 @@ loops/rejoins/ring mains; a branched operating point from a two-parameter curve 
 Nested branches are supported: a tee/wye may sit inside a branch to any depth
 (`test_nested.ts`). The natural next step is a loop solver for rejoins.
 
+### ⚠ Known issue: intake-manifold tees and wyes
+
+> **Severe, known, unfixed.** A **tee** or **wye** used as an **intake manifold**
+> junction — a junction on the *suction* side splitting one intake into several
+> parallel pickup legs — is **not reliable yet**. Flow diversion when one leg is
+> capped can be wrong or stall (zero flow), even though the same junction behaves
+> correctly on the discharge side and as a plain split.
+>
+> What works today: side placement (`Add to intake` / `Add to output`), role
+> classification by fan side, and **discharge-side** junctions and diversion
+> (`test_two_sided.ts` verifies both). What does *not*: a suction-side **manifold**
+> formed by nesting intake tees to make 3+ parallel pickups off one blower. The
+> suction tee loss model is still the flagged converging approximation (see above),
+> and the intake-manifold nesting path has not been validated end to end.
+>
+> **Workaround:** build intake pickups as **separate branches off the discharge-side
+> pattern that you then move**, or model the suction side as **one leg** and set each
+> pickup's diameter. Treat any intake-manifold split as an estimate, not a result.
+>
+> Tracked as the open item; do not rely on intake-manifold splits for design.
+
 ## License
 
 MIT — see `LICENSE`.
