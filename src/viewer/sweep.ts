@@ -23,6 +23,22 @@ export function pressureColor(t: number): THREE.Color {
   );
 }
 
+/**
+ * Allocation-free pressure ramp: writes r,g,b into a caller-owned array at `o`.
+ * Used by the particle animation loop, which recolours ~850 points every frame
+ * and must not allocate a THREE.Color each time.
+ */
+export function pressureRGB(t: number, out: Float32Array, o: number): void {
+  const x = Math.max(0, Math.min(1, t)) * (STOPS.length - 1);
+  const i = Math.min(STOPS.length - 2, Math.floor(x));
+  const f = x - i;
+  const a = STOPS[i];
+  const b = STOPS[i + 1];
+  out[o] = a[0] + (b[0] - a[0]) * f;
+  out[o + 1] = a[1] + (b[1] - a[1]) * f;
+  out[o + 2] = a[2] + (b[2] - a[2]) * f;
+}
+
 export function cssRamp(t: number): string {
   const c = pressureColor(t);
   return `rgb(${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)})`;

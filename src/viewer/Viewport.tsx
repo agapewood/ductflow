@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { PlacedPart } from '../core/network';
 import { localShape } from '../core/network';
 import type { SolveResult } from '../core/solver';
-import { pressureColor, sweepGeometry } from './sweep';
+import { pressureColor, pressureRGB, sweepGeometry } from './sweep';
 
 interface Props {
   placed: PlacedPart[];
@@ -30,7 +30,14 @@ function drawNestedBranch(
   frame: THREE.Quaternion,
   matrix: THREE.Matrix4,
   group: THREE.Group,
-  record: (m: THREE.Matrix4, pts: { p: THREE.Vector3; frac: number }[], q: number, bore: number) => void,
+  record: (
+    m: THREE.Matrix4,
+    pts: { p: THREE.Vector3; frac: number }[],
+    q: number,
+    bore: number,
+    spIn: number,
+    spOut: number
+  ) => void,
   norm: (x: number) => number,
   branchEdges: { partId: string; ownerId: string; leg: string; q: number; spIn: number; spOut: number }[]
 ) {
@@ -52,15 +59,26 @@ function drawNestedBranch(
   if (brParts.length === 0) {
     // bare stub: straight out to its declared length
     const stubLen = Math.max(6, tee.branchLength ?? 18);
+    const legNested = branchEdges.find((e) => e.ownerId === tee.id && e.leg === 'branch');
+    const stubSp = legNested ? (legNested.spIn + legNested.spOut) / 2 : 0;
     const stir = new THREE.Mesh(
       new THREE.CylinderGeometry(bd / 2, bd / 2, stubLen, 24, 1, true),
-      new THREE.MeshStandardMaterial({ color: pressureColor(norm(0)), metalness: 0.12, roughness: 0.55, side: THREE.DoubleSide })
+      new THREE.MeshStandardMaterial({ color: pressureColor(norm(stubSp)), metalness: 0.12, roughness: 0.55, side: THREE.DoubleSide })
     );
     stir.position.copy(base.clone().addScaledVector(dir, stubLen / 2));
     stir.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    // the bare stub IS this junction's branch leg — selecting it selects the tee
+    stir.userData.partId = tee.id;
     group.add(stir);
     const leg = branchEdges.find((e) => e.ownerId === tee.id && e.leg === 'branch');
-    record(matrix, [{ p: base.clone(), frac: 0 }, { p: base.clone().addScaledVector(dir, stubLen), frac: 0 }], leg?.q ?? 0, bd);
+    record(
+      matrix,
+      [{ p: base.clone(), frac: 0 }, { p: base.clone().addScaledVector(dir, stubLen), frac: 1 }],
+      leg?.q ?? 0,
+      bd,
+      leg?.spIn ?? stubSp,
+      leg?.spOut ?? stubSp
+    );
     return;
   }
   // real chain: walk with a carried frame so elbows inside a nested branch turn too
@@ -76,7 +94,7 @@ function drawNestedBranch(
     },
   });
   const leg = branchEdges.find((e) => e.ownerId === tee.id && e.leg === 'branch');
-  record(matrix, walked.pts, leg?.q ?? 0, walked.lastBore);
+  record(matrix, walked.pts, leg?.q ?? 0, walked.lastBore, leg?.spIn ?? walked.spIn, leg?.spOut ?? walked.spOut);
 }
 
 /**
@@ -102,15 +120,33 @@ function drawBranchChain(
     /** resolution of the swept tube */
     segs?: number;
   }
-): { pts: { p: THREE.Vector3; frac: number }[]; end: THREE.Vector3; endQuat: THREE.Quaternion; lastBore: number } {
-  const pts: { p: THREE.Vector3; frac: number }[] = [{ p: start.clone(), frac: 0 }];
+): {
+  pts: { p: THREE.Vector3; frac: number; sp: number }[];
+  end: THREE.Vector3;
+  endQuat: THREE.Quaternion;
+  lastBore: number;
+  spIn: number;
+  spOut: number;
+} {
+  const pts: { p: THREE.Vector3; frac: number; sp: number }[] = [];
   let at = start.clone();
   let quat = startQuat.clone();
   let lastBore = 6;
+  let spIn = 0;
+  let spOut = 0;
+  // pressure mark carried along the chain, interpolated per fitting so each
+  // recorded point has the static pressure actually present there
+  let spCursor: number | null = null;
 
   for (const bp of chain) {
     const shp = localShape(bp as any);
     const w = opts.pressureOf(bp.id);
+    const f0: number = w ? w.s0 : (spCursor ?? 0);
+    const f1: number = w ? w.s1 : f0;
+    if (spCursor === null) spCursor = f0;
+    if (pts.length === 0) spIn = f0;
+    // inlet sample of this fitting, then its outlet sample
+    pts.push({ p: at.clone(), frac: 0, sp: f0 });
     const geo = sweepGeometry(shp.rings, opts.segs ?? 28, (v) =>
       pressureColor(opts.norm(w ? w.s0 + (w.s1 - w.s0) * v : 0))
     );
@@ -125,6 +161,10 @@ function drawBranchChain(
     );
     // place this fitting at the running frame, THEN advance using its own ending
     mesh.applyMatrix4(new THREE.Matrix4().compose(at, quat, new THREE.Vector3(1, 1, 1)));
+    // give this fitting its OWN id so clicking a straight/cone/elbow inside a
+    // branch selects that fitting (and shows its pressure) instead of the parent
+    // tee. Without this the caller's group-wide partId stamp wins on click.
+    mesh.userData.partId = bp.id;
     group.add(mesh);
 
     // a junction's branch geometry is drawn by the caller (nested recursion)
@@ -137,10 +177,21 @@ function drawBranchChain(
     at = at.clone().add(endLocal);
     quat = quat.clone().multiply(shp.endQuat);
     lastBore = shp.dOut || lastBore;
-    pts.push({ p: at.clone(), frac: 0 });
+    spOut = f1;
+    pts.push({ p: at.clone(), frac: 0, sp: f1 });
+  }
+  // normalise `frac` to 0..1 over the whole chain length so the caller can
+  // interpolate the leg's spIn -> spOut across it
+  const cum: number[] = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].p.distanceTo(pts[i - 1].p));
+  const total = Math.max(1e-6, cum[cum.length - 1]);
+  pts.forEach((pt, i) => (pt.frac = cum[i] / total));
+  if (pts.length) {
+    pts[0].sp = spIn;
+    pts[pts.length - 1].sp = spOut;
   }
 
-  return { pts, end: at, endQuat: quat, lastBore };
+  return { pts, end: at, endQuat: quat, lastBore, spIn, spOut };
 }
 
 function discTexture(): THREE.Texture {
@@ -241,6 +292,8 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
       strands: [] as { samples: { p: THREE.Vector3; cum: number; v: number }[]; total: number }[],
       strandOf: null as Uint16Array | null,
       s: new Float32Array(0),
+      particleCol: null as Float32Array | null,
+      norm: ((x: number) => x) as (x: number) => number,
       raycaster: new THREE.Raycaster(),
       pointer: new THREE.Vector2(),
       clock: new THREE.Clock(),
@@ -314,9 +367,10 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
         const arr = P.geometry.getAttribute('position') as THREE.BufferAttribute;
         const sArr = S.current.s as Float32Array;
         const strands = S.current.strands as {
-          samples: { p: THREE.Vector3; cum: number; v: number }[];
+          samples: { p: THREE.Vector3; cum: number; v: number; sp: number }[];
           total: number;
         }[];
+        const col = S.current.particleCol as Float32Array | undefined;
         for (let i = 0; i < sArr.length; i++) {
           // each particle belongs to exactly one strand (trunk or one branch)
           const si = S.current.strandOf?.[i] ?? 0;
@@ -340,8 +394,14 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
             a.p.y + (b.p.y - a.p.y) * f,
             a.p.z + (b.p.z - a.p.z) * f
           );
+          // colour the dot by the static pressure here (same ramp as the walls)
+          if (col) {
+            const sp = a.sp + (b.sp - a.sp) * f;
+            pressureRGB(S.current.norm(sp), col, i * 3);
+          }
         }
         arr.needsUpdate = true;
+        if (col) (P.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
       }
       renderer.render(scene, camera);
       drawAxes();
@@ -400,6 +460,7 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
     const { spMin, spMax } = result;
     const span = Math.max(1e-6, spMax - spMin);
     const norm = (p: number) => Math.max(0, Math.min(1, (p - spMin) / span));
+    st.norm = norm;
 
     const flangeMat = METAL();
     const flangeGeoCache = new Map<string, THREE.TorusGeometry>();
@@ -415,20 +476,38 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
 
     // Branch chains record their centreline points here while being drawn, so the
     // particle set can walk down them (previously branches had no samples at all).
-    const branchPaths: { pts: { p: THREE.Vector3; frac: number }[]; q: number; v: number }[] = [];
+    const branchPaths: {
+      pts: { p: THREE.Vector3; frac: number; sp: number }[];
+      q: number;
+      v: number;
+    }[] = [];
     /**
      * Record a branch centreline for the particle system. `m` is the transform
      * that takes the supplied points to WORLD space; pass the identity when the
      * points are already world-space (nested chains are built in their parent's
      * local space and carry `pp.matrix` explicitly).
+     *
+     * Points carry their OWN `sp` (static pressure, in.w.g.) when they come from
+     * a real branch chain — that is how each fitting keeps its individual drop
+     * instead of being blended into one smooth ramp. `spIn`/`spOut` are supplied
+     * only for a single straight stub, where the pressure is interpolated along
+     * the stub by its `frac`.
      */
     const recordPath = (
       m: THREE.Matrix4,
-      pts: { p: THREE.Vector3; frac: number }[],
+      pts: { p: THREE.Vector3; frac: number; sp?: number }[],
       q: number,
-      boreIn: number
+      boreIn: number,
+      spIn: number,
+      spOut: number
     ) => {
-      const world = pts.map((pt) => ({ p: pt.p.clone().applyMatrix4(m), frac: pt.frac }));
+      const world = pts.map((pt) => ({
+        p: pt.p.clone().applyMatrix4(m),
+        frac: pt.frac,
+        sp: pt.sp !== undefined
+          ? pt.sp
+          : spIn + (spOut - spIn) * Math.max(0, Math.min(1, pt.frac)),
+      }));
       // fpm for a round duct: q (CFM) / area (ft^2)
       const areaFt2 = Math.PI * Math.pow(Math.max(1, boreIn) / 24, 2);
       branchPaths.push({ pts: world, q, v: Math.abs(q) / Math.max(1e-6, areaFt2) });
@@ -506,7 +585,7 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
           recordPath(pp.matrix, [
             { p: base.clone(), frac: 0 },
             { p: base.clone().addScaledVector(dir, bl), frac: 1 },
-          ], legEdge?.q ?? 0, bd);
+          ], legEdge?.q ?? 0, bd, legEdge?.spIn ?? sp, legEdge?.spOut ?? sp);
         } else {
           // REAL branch chain: walk it like a series run so elbows/cones turn
           // properly instead of being forced straight down one fixed direction.
@@ -533,12 +612,24 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
           );
           mouth.position.copy(walked.end);
           mouth.quaternion.copy(walked.endQuat).multiply(zToX);
+          // the mouth flange belongs to the last branch fitting, not the tee
+          mouth.userData.partId = brParts[brParts.length - 1]?.id ?? pp.part.id;
           g.add(mouth);
-          recordPath(pp.matrix, walked.pts, legEdge?.q ?? 0, walked.lastBore);
+          recordPath(
+            pp.matrix,
+            walked.pts,
+            legEdge?.q ?? 0,
+            walked.lastBore,
+            legEdge?.spIn ?? walked.spIn,
+            legEdge?.spOut ?? walked.spOut
+          );
         }
 
         g.applyMatrix4(pp.matrix);
-        g.traverse((o: any) => (o.userData.partId = pp.part.id));
+        // default anything unclaimed (saddle, legacy stub, mouth flange) to the
+        // tee itself, but DO NOT overwrite a branch fitting's own id — otherwise
+        // clicking a straight/cone/elbow in the branch selects the whole tee.
+        g.traverse((o: any) => { if (!o.userData.partId) o.userData.partId = pp.part.id; });
         model.add(g);
       }
 
@@ -715,35 +806,58 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
     // (recursively, so nested branches get their own). Dots are then allocated
     // in proportion to each strand's SOLVED flow, so a branch carrying 440 CFM
     // visibly shows ~3x the dots of one carrying 141 CFM.
-    const trunkSamples: { p: THREE.Vector3; cum: number; v: number }[] = [];
+    const trunkSamples: { p: THREE.Vector3; cum: number; v: number; sp: number }[] = [];
     let tCum = 0;
-    placed.forEach((pp) => {
-      const v = result.parts[pp.index]?.velocityFpm ?? 0;
+    // total axial length of the trunk, so per-ring `frac` can interpolate spIn->spOut
+    const trunkParts = placed.map((pp) => {
+      let len = 0;
+      for (let j = 1; j < pp.shape.rings.length; j++) {
+        len += pp.shape.rings[j].p.distanceTo(pp.shape.rings[j - 1].p);
+      }
+      return { pp, len: Math.max(1e-6, len) };
+    });
+    trunkParts.forEach(({ pp, len }) => {
+      const pr = result.parts[pp.index];
+      const v = pr?.velocityFpm ?? 0;
+      const spIn = pr?.spIn ?? 0;
+      const spOut = pr?.spOut ?? 0;
+      let along = 0;
       pp.shape.rings.forEach((ring, j) => {
         const p = ring.p.clone().applyMatrix4(pp.matrix);
         if (trunkSamples.length) tCum += p.distanceTo(trunkSamples[trunkSamples.length - 1].p);
+        if (j > 0) along += ring.p.distanceTo(pp.shape.rings[j - 1].p);
+        const frac = along / len;
+        const sp = spIn + (spOut - spIn) * Math.max(0, Math.min(1, frac));
         if (trunkSamples.length && j === 0) {
           trunkSamples[trunkSamples.length - 1].v = Math.max(trunkSamples[trunkSamples.length - 1].v, v);
           return;
         }
-        trunkSamples.push({ p, cum: tCum, v });
+        trunkSamples.push({ p, cum: tCum, v, sp });
       });
     });
     const strands: { samples: typeof trunkSamples; total: number; q: number }[] = [];
-    const mkStrand = (pts: { p: THREE.Vector3; frac: number }[], q: number, v: number) => {
+    // points already carry their own `sp` (from recordPath); interpolate only as
+    // a fallback so a real chain keeps each fitting's individual drop.
+    const mkStrand = (pts: { p: THREE.Vector3; frac: number; sp?: number }[], q: number, v: number, spIn: number, spOut: number) => {
       if (pts.length < 2) return;
       const xs: typeof trunkSamples = [];
       let c = 0;
-      pts.forEach((pt, i) => {
+      pts.forEach((pt) => {
         if (xs.length) c += pt.p.distanceTo(xs[xs.length - 1].p);
-        xs.push({ p: pt.p, cum: c, v });
+        const sp = pt.sp !== undefined
+          ? pt.sp
+          : spIn + (spOut - spIn) * Math.max(0, Math.min(1, pt.frac));
+        xs.push({ p: pt.p, cum: c, v, sp });
       });
       strands.push({ samples: xs, total: Math.max(1e-3, c), q: Math.abs(q) });
     };
     if (trunkSamples.length > 1) {
       strands.push({ samples: trunkSamples, total: Math.max(1e-3, tCum), q: Math.abs(result.q) });
     }
-    for (const b of branchPaths) mkStrand(b.pts, b.q, b.v);
+    for (const b of branchPaths) {
+      const p0 = b.pts[0], p1 = b.pts[b.pts.length - 1];
+      mkStrand(b.pts, b.q, b.v, p0?.sp ?? 0, p1?.sp ?? 0);
+    }
 
     st.strands = strands.map((s) => ({ samples: s.samples, total: s.total }));
     st.samples = trunkSamples;
@@ -779,6 +893,15 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
     if (strands.length > 0) {
       const pg = new THREE.BufferGeometry();
       pg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      // per-particle colour, driven by the local static pressure each frame
+      const col = new Float32Array(COUNT * 3);
+      for (let i = 0; i < COUNT; i++) {
+        const c = pressureColor(0.5);
+        col[i * 3] = c.r;
+        col[i * 3 + 1] = c.g;
+        col[i * 3 + 2] = c.b;
+      }
+      pg.setAttribute('color', new THREE.BufferAttribute(col, 3));
       const pm = new THREE.PointsMaterial({
         size: 1.6,
         map: st.particleTex,
@@ -788,9 +911,11 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
         depthTest: false,
         blending: THREE.AdditiveBlending,
         sizeAttenuation: true,
+        vertexColors: true,
       });
       const points = new THREE.Points(pg, pm);
       st.particles = points;
+      st.particleCol = col;
       model.add(points);
     }
 
