@@ -120,11 +120,23 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
    * `isBranch` marks edges inside a branch chain (always on the suction side).
    */
   const reverseEdge = (i: number, isBranch: boolean): boolean => {
+    // Branch legs are decided by `towardFan` at the call site, not here.
+    if (firstSourceIdx < 0) return reversing; // no source: reverse only in suction
+    // Trunk parts keep their AUTHORED direction in supply: the list runs
+    // inlet -> ... -> fan -> ... -> outlet, so intake ductwork already points toward
+    // the fan (do NOT reverse it, or air would leave at the open inlet). Only the
+    // suction graph (exhaust) reverses the trunk upstream of the fan.
     if (!reversing) return false;
-    if (isBranch) return true;
-    if (firstSourceIdx < 0) return true; // no source: reverse the whole trunk
     return i < firstSourceIdx;
   };
+  /**
+   * In SUPPLY mode, does this branch (owned by the part at top-level index `ownerIdx`)
+   * sit on the INTAKE side of the fan? If so its legs feed the blower and must be
+   * reversed to point toward it — otherwise the solver tries to push air OUT of an
+   * intake. A branch on the discharge side flows outward and is left as authored.
+   */
+  const supplyBranchUpstream = (ownerIdx: number): boolean =>
+    !reversing && firstSourceIdx > 0 && ownerIdx < firstSourceIdx;
 
   const mkNode = (label: string, open: boolean, tee?: string): TopoNode => {
     const nd: TopoNode = { id: nextNode(), label, open, tee };
@@ -156,7 +168,8 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
     openAtEnd: boolean,
     idxBase: number,      // 0 for the trunk; >0 for a branch chain
     prefix: string,
-    isBranch: boolean     // edges here are on the suction side of the fan
+    isBranch: boolean,    // edges here live inside a branch chain
+    towardFan = false     // air in this chain flows TOWARD the fan (an intake leg)
   ): TopoNode => {
     // A sealed cap as the last part of a chain is a physical wall: it closes the
     // run no matter what `openAtEnd` (the tee's branchEnd / trunk ending) says.
@@ -174,7 +187,7 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
       const isLast = i === chain.length - 1;
       // reverse THIS part's edges? (see reverseEdge: branches always, trunk only
       // before the fan)
-      const rev = reverseEdge(i, isBranch);
+      const rev = isBranch ? towardFan : reverseEdge(i, isBranch);
 
       if (part.type === 'tee' || part.type === 'wye') {
         hasTee = true;
@@ -299,6 +312,11 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
         // as a chain of real edges ending at the declared termination; else fall back
         // to the legacy synthetic stub (one straight to an open discharge).
         const brParts = (tee.branch as Part[] | undefined) ?? [];
+        // Does this tee's branch feed the fan (an intake leg)? Then its stub and
+        // chain must point INTO the junction; otherwise out (a discharge branch).
+        const branchTowardFan =
+          reversing || towardFan || (idxBase === 0 && supplyBranchUpstream(i));
+        const brRev = branchTowardFan || rev;
         if (brParts.length > 0) {
           const endKind = tee.branchEnd ?? 'open';
           // FIRST insert a dedicated tee-branch-loss stub carrying the tee's own K,
@@ -318,9 +336,9 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
           edges.push({
             index: -1,
             part: teeStubPart,
-            from: rev ? teeStubNode.id : teeNode.id,
-            to: rev ? teeNode.id : teeStubNode.id,
-            reversed: rev,
+            from: brRev ? teeStubNode.id : teeNode.id,
+            to: brRev ? teeNode.id : teeStubNode.id,
+            reversed: brRev,
             openIn: false,
             openOut: false,
             teeLeg: 'branch',
@@ -328,8 +346,9 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
           });
           // RECURSE: the branch is another chain, so a tee/wye living in it becomes
           // a junction of its own (nested branches). Deeper chains get their own
-          // synthetic index space so ids stay unique.
-          buildChain(brParts, teeStubNode, endKind === 'open', idxBase + 1, `${prefix}${tee.name} › `, true);
+          // synthetic index space so ids stay unique. The branch inherits the
+          // toward-fan side computed above for its stub.
+          buildChain(brParts, teeStubNode, endKind === 'open', idxBase + 1, `${prefix}${tee.name} › `, true, branchTowardFan);
         } else {
           // legacy stub: a short straight of branchLength to its declared ending.
           // It must respect branchEnd — a "sealed cap" branch with no explicit cap
@@ -352,9 +371,9 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
           edges.push({
             index: -1,
             part: branchPart,
-            from: rev ? branchEndNode.id : teeNode.id,
-            to: rev ? teeNode.id : branchEndNode.id,
-            reversed: rev,
+            from: brRev ? branchEndNode.id : teeNode.id,
+            to: brRev ? teeNode.id : branchEndNode.id,
+            reversed: brRev,
             openIn: false,
             openOut: stubOpen,
             teeLeg: 'branch',
@@ -476,7 +495,46 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
   for (const nd of nodes) {
     if (!nd.open) continue;
     if (!reversing) {
-      nd.role = nd.id === trunkStart.id ? 'mouth' : 'discharge';
+      // SUPPLY: decide intake vs discharge by which SIDE OF THE FAN the open end is
+      // on — not by its position in the list. Everything upstream of the fan is an
+      // INTAKE (air is drawn in there), everything downstream a DISCHARGE. Position
+      // in the parts list is meaningless: a wye branch can sit before the blower and
+      // is still an intake. Labelling it a discharge made the solver push air OUT of
+      // an intake (and price an exit velocity pressure on it) — with the outlet
+      // capped nothing could balance and the run froze. Cutting the graph at the fan
+      // fixes that: remove the fan edge, then whichever component each open node is
+      // in is its side.
+      const fanIdx = edges.findIndex((e) => isSource(e.part));
+      if (fanIdx < 0) {
+        nd.role = nd.id === trunkStart.id ? 'mouth' : 'discharge';
+        continue;
+      }
+      const fanEdge = edges[fanIdx];
+      // adjacency WITHOUT the fan edge, so the two sides are disconnected
+      const adj = new Map<number, number[]>();
+      for (const e of edges) {
+        if (e === fanEdge) continue;
+        (adj.get(e.from) ?? adj.set(e.from, []).get(e.from)!).push(e.to);
+        (adj.get(e.to) ?? adj.set(e.to, []).get(e.to)!).push(e.from);
+      }
+      const sideOf = (start: number): 'inlet' | 'outlet' | null => {
+        if (start === fanEdge.from) return 'inlet';
+        if (start === fanEdge.to) return 'outlet';
+        const seen = new Set<number>([start]);
+        const stack = [start];
+        while (stack.length) {
+          const id = stack.pop()!;
+          if (id === fanEdge.from) return 'inlet';
+          if (id === fanEdge.to) return 'outlet';
+          for (const nx of adj.get(id) ?? []) if (!seen.has(nx)) { seen.add(nx); stack.push(nx); }
+        }
+        return null;
+      };
+      const side = sideOf(nd.id);
+      const isIntake = side === 'inlet' || (side === null && nd.id === trunkStart.id);
+      nd.role = isIntake ? 'mouth' : 'discharge';
+      if (isIntake && nd.id !== trunkStart.id) nd.label = nd.label.replace('Open discharge', 'Intake');
+      else if (!isIntake) nd.label = nd.label.replace('Open discharge', 'Discharge');
       continue;
     }
     const isOutlet = nd.id === outletId;

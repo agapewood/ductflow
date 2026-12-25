@@ -232,7 +232,7 @@ console.log(`\n${pass} passed, ${fail} failed`);
     S('discharge', 12, 24),
   ];
   const t = buildTopology(parts, 'supply');
-  const phantomOpen = t.nodes.filter((n) => n.open && n.role !== 'mouth' && /Open discharge/i.test(n.label));
+  const phantomOpen = t.nodes.filter((n) => n.open && n.role !== 'mouth' && !/Open inlet/i.test(n.label));
   // the only real open discharge is the trunk tail — the branch's cap must NOT be open
   check('branch ending in a real cap is not vented', phantomOpen.length === 1,
     phantomOpen.map((n) => n.label).join(', '));
