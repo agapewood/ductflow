@@ -551,8 +551,17 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
       const side = sideOf(nd.id);
       const isIntake = side === 'inlet' || (side === null && nd.id === trunkStart.id);
       nd.role = isIntake ? 'mouth' : 'discharge';
-      if (isIntake && nd.id !== trunkStart.id) nd.label = nd.label.replace('Open discharge', 'Intake');
-      else if (!isIntake) nd.label = nd.label.replace('Open discharge', 'Discharge');
+      // Relabel by the resolved role, whatever the placeholder said. A branch stub
+      // is created as "‹tee› branch discharge" before roles exist, so an INTAKE stub
+      // used to display "discharge" — reading exactly like no flow.
+      nd.label = nd.label
+        .replace(/Open discharge/i, '')
+        .replace(/branch discharge/i, 'branch')
+        .replace(/branch dead end/i, 'branch dead end')
+        .trim();
+      nd.label = isIntake
+        ? `${nd.label}${nd.label ? ' ' : ''}intake`
+        : `${nd.label}${nd.label ? ' ' : ''}discharge`;
       continue;
     }
     const isOutlet = nd.id === outletId;

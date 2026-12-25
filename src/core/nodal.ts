@@ -296,6 +296,18 @@ export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
       if (!br || !thr) continue;
       const inc = Math.abs(br.q) + Math.abs(thr.q);
       if (inc < 1e-6) continue;
+      // A "split" only exists when the junction is fed BOTH by an upstream edge and
+      // continues downstream, i.e. the through and branch carry different streams.
+      // When the trunk is dead-ended (a sealed cap at the start, or a branch that is
+      // the only way in), the branch and the through carry the SAME air in series —
+      // 380 in the branch and 380 through is 100%, not "50% of a split".
+      const sameStream = Math.abs(Math.abs(br.q) - Math.abs(thr.q)) <= Math.max(0.5, 0.02 * inc);
+      if (sameStream) {
+        solved.warnings.push(
+          `${t.name}: all ${Math.abs(br.q).toFixed(0)} CFM passes through this junction (no split — the other side is capped or dead-ended).`
+        );
+        continue;
+      }
       const frac = (Math.abs(br.q) / inc) * 100;
       solved.warnings.push(`${t.name}: branch carries ${frac.toFixed(0)}% of the flow (natural split, K read at that split).`);
     }

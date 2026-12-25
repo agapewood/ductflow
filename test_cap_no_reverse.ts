@@ -96,5 +96,43 @@ for (const c of CASES) {
   console.log(`      pressure span: ${base.spMin.toFixed(3)}/${base.spMax.toFixed(3)} -> ${after.spMin.toFixed(3)}/${after.spMax.toFixed(3)}`);
 }
 
+
+// ---------------------------------------------------------------------------
+// Owner's rig: the trunk START is sealed and the tee branch is the only intake.
+// All 380 CFM must enter through the tee branch and continue through the tee —
+// that is series flow, NOT a split, and the old "branch carries 50%" message was
+// wrong and read like "the tee has no flow".
+// ---------------------------------------------------------------------------
+{
+  const P = (o: any): Part => ({ roll: 0, ...o } as Part);
+  const owner: Part[] = [
+    P({ id: 'cap0', name: 'End cap 1', type: 'cap', diameter: 8, holeDiameter: 0 }),
+    P({ id: 'inlet', name: 'Inlet duct', type: 'straight', diameter: 12, length: 30 }),
+    P({ id: 'tee', name: 'Tee 1', type: 'tee', diameter: 12, branchDiameter: 7, split: 0.4, branchLength: 18, branchAngle: 90, branchEnd: 'open' }),
+    P({ id: 'cone2', name: 'Cone 2', type: 'cone', diameterIn: 12, diameterOut: 8, length: 12 }),
+    P({ id: 'fan', name: 'Blower', type: 'centrifugal', diameter: 12, mode: 'cfm', cfm: 380, maxCfm: 1200, maxSp: 1.5 }),
+    P({ id: 's1', name: 'Straight 1', type: 'straight', diameter: 12, length: 24 }),
+    P({ id: 'e1', name: 'Elbow 1', type: 'elbow', diameter: 12, angle: 90, kind: 'sweep', insideRadius: 12 }),
+    P({ id: 's2', name: 'Straight 2', type: 'straight', diameter: 12, length: 24 }),
+    P({ id: 'cone1', name: 'Cone 1', type: 'cone', diameterIn: 12, diameterOut: 8, length: 12 }),
+    P({ id: 's3', name: 'Straight 3', type: 'straight', diameter: 8, length: 18 }),
+  ];
+  const n = solveNodal(owner, AIR);
+  const q = (id: string) => Math.abs(n.edges.find((e) => e.part.id === id)?.q ?? 0);
+  check('sealed-start rig: converges', n.converged, `fan=${n.q.toFixed(0)}`);
+  check('sealed-start rig: the sealed cap carries no flow', q('cap0') < 0.05, `cap=${q('cap0').toFixed(3)}`);
+  check('sealed-start rig: tee branch is the intake', q('tee-branch') > 300,
+    `branch=${q('tee-branch').toFixed(0)} CFM`);
+  check('sealed-start rig: tee through carries the same air (series, not a split)',
+    Math.abs(q('tee-branch') - 380) < 2, `through=${q('tee-through').toFixed(0)}`);
+  check('sealed-start rig: no "50% split" message',
+    !n.warnings.some((w) => /Tee 1: branch carries 50%/.test(w)),
+    n.warnings.find((w) => /Tee 1:/.test(w)) ?? 'none');
+  const teeIntake = n.nodes.find((x) => x.open && /Tee 1 branch/i.test(x.label));
+  check('sealed-start rig: tee branch labelled an intake, not a discharge',
+    !!teeIntake && teeIntake.role === 'mouth' && /intake/i.test(teeIntake.label),
+    teeIntake ? `role=${teeIntake.role} label="${teeIntake.label}"` : 'missing');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

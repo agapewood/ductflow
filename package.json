@@ -1,7 +1,7 @@
 {
   "name": "ductflow",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "type": "module",
   "description": "3D duct-network editor with a nodal airflow/pressure solver (supply & exhaust).",
   "engines": {
