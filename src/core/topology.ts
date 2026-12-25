@@ -312,6 +312,24 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
         // as a chain of real edges ending at the declared termination; else fall back
         // to the legacy synthetic stub (one straight to an open discharge).
         const brParts = (tee.branch as Part[] | undefined) ?? [];
+        // Guard against the common modelling mistake: stacking several straights in
+        // ONE branch chain reads as "several ports" but is a single series run with a
+        // single open end. Capping that one end then kills the whole leg (there is
+        // nothing to divert to), which surprises users. Two or more straights in a
+        // row (no junction between) means "series, one port" — say so.
+        {
+          let run = 0;
+          let sawStack = false;
+          for (const bp of brParts) {
+            if (bp.type === 'straight') { run++; if (run >= 2) sawStack = true; }
+            else run = 0;
+          }
+          if (sawStack) {
+            warnings.push(
+              `${tee.name}: its branch is a single series run, so it has ONE open end (not one port per straights). To make parallel ports, put a tee/wye inside the branch for each extra port — capping one then diverts to the others.`
+            );
+          }
+        }
         // Does this tee's branch feed the fan (an intake leg)? Then its stub and
         // chain must point INTO the junction; otherwise out (a discharge branch).
         const branchTowardFan =

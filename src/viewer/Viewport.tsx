@@ -244,7 +244,21 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
 
   useEffect(() => {
     const el = mountRef.current!;
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    // WebGL can be unavailable (headless/sandboxed browser, GPU driver reset, remote
+    // desktop). three.js throws from the constructor, which used to unmount the WHOLE
+    // app to a blank screen. Degrade to a message over the results panel instead.
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch (err) {
+      console.error('WebGL unavailable, 3-D view disabled:', err);
+      el.innerHTML =
+        '<div style="display:flex;height:100%;align-items:center;justify-content:center;' +
+        'padding:24px;text-align:center;color:#9fb3c8;font:14px/1.5 system-ui,sans-serif">' +
+        '3-D view unavailable — this browser could not create a WebGL context.<br>' +
+        'The airflow results on the right are still valid.</div>';
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(el.clientWidth, el.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;

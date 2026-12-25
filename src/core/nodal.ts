@@ -129,6 +129,8 @@ export interface NodalNodeResult {
   id: number;
   label: string;
   open: boolean;
+  /** intake ('mouth') or outlet ('discharge') for an open node; unset for internal nodes */
+  role?: 'mouth' | 'discharge';
   p: number;
   imbalance: number;
 }
@@ -661,7 +663,7 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
       if (e.to === n.id) net += q[i];
       if (e.from === n.id) net -= q[i];
     }
-    return { id: n.id, label: n.label, open: n.open, p: n.open ? 0 : p.get(n.id) ?? 0, imbalance: net };
+    return { id: n.id, label: n.label, open: n.open, role: n.role, p: n.open ? 0 : p.get(n.id) ?? 0, imbalance: net };
   });
 
   const spVals = nodesOut.map((n) => n.p);

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>DuctFlow — two-sided diversion trial</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;background:#0b1017;color:#d7e3ef;font:15px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;padding:32px}
+  h1{margin:0 0 4px;font-size:26px}
+  .sub{color:#7f93a8;margin-bottom:24px}
+  .case{background:#111a24;border:1px solid #1e2c3b;border-radius:12px;padding:18px 20px;margin-bottom:16px}
+  .case h3{margin:0 0 6px;font-size:17px;color:#fff}
+  .meta{color:#8ea4b8;font-size:13px;margin-bottom:14px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+  .col h4{margin:0 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase}
+  .col.intake h4{color:#6fc3ff}
+  .col.discharge h4{color:#ffb454}
+  .col h4 span{font-weight:400;letter-spacing:0;text-transform:none;color:#7f93a8}
+  .row{display:grid;grid-template-columns:110px 1fr 58px;align-items:center;gap:10px;margin:5px 0;font-size:13px}
+  .row>b{text-align:right;font-variant-numeric:tabular-nums}
+  .track{background:#0a121a;border-radius:6px;height:16px;overflow:hidden}
+  .track i{display:block;height:100%;border-radius:6px}
+  .intake .track i{background:linear-gradient(90deg,#1f6feb,#57b6ff)}
+  .discharge .track i{background:linear-gradient(90deg,#c56a1a,#ffb454)}
+  .neg{color:#6fc3ff}.pos{color:#ffb454}
+  .note{margin-top:22px;color:#8ea4b8;font-size:13px;border-top:1px solid #1e2c3b;padding-top:14px}
+  code{background:#0a121a;padding:1px 5px;border-radius:4px;color:#b9cde0}
+</style></head><body>
+<h1>Two-sided diversion trial</h1>
+<div class="sub">One blower in the middle · two intake branches upstream · two discharge branches downstream · every value below is
+the solver's own output (<code>npx tsx test_two_sided.ts</code>).</div>
+
+  <section class="case">
+    <h3>All open</h3>
+    <div class="meta">converged: <b>true</b> · fan: <b>600 CFM</b> ·
+      fan static: <b class="neg">-0.275</b> → <b class="pos">+0.265</b> in.w.g</div>
+    <div class="grid">
+      <div class="col intake">
+        <h4>INTAKE SIDE <span>(negative — fan draws)</span></h4>
+        <div class="row"><span>Intake A</span><div class="track"><i style="width:25.58431267782239%"></i></div><b>100.3</b></div>
+        <div class="row"><span>Intake B</span><div class="track"><i style="width:21.969845000088352%"></i></div><b>86.1</b></div>
+      </div>
+      <div class="col discharge">
+        <h4>DISCHARGE SIDE <span>(positive — fan pushes)</span></h4>
+        <div class="row"><span>Discharge A</span><div class="track"><i style="width:32.402844025327965%"></i></div><b>127.0</b></div>
+        <div class="row"><span>Discharge B</span><div class="track"><i style="width:41.84700439013332%"></i></div><b>164.1</b></div>
+      </div>
+    </div>
+  </section>
+  <section class="case">
+    <h3>Cap Intake A</h3>
+    <div class="meta">converged: <b>true</b> · fan: <b>600 CFM</b> ·
+      fan static: <b class="neg">-0.317</b> → <b class="pos">+0.265</b> in.w.g</div>
+    <div class="grid">
+      <div class="col intake">
+        <h4>INTAKE SIDE <span>(negative — fan draws)</span></h4>
+        <div class="row"><span>Intake A</span><div class="track"><i style="width:0%"></i></div><b>0.0</b></div>
+        <div class="row"><span>Intake B</span><div class="track"><i style="width:30.202731454490404%"></i></div><b>118.4</b></div>
+      </div>
+      <div class="col discharge">
+        <h4>DISCHARGE SIDE <span>(positive — fan pushes)</span></h4>
+        <div class="row"><span>Discharge A</span><div class="track"><i style="width:32.402844025327965%"></i></div><b>127.0</b></div>
+        <div class="row"><span>Discharge B</span><div class="track"><i style="width:41.84700439013332%"></i></div><b>164.1</b></div>
+      </div>
+    </div>
+  </section>
+  <section class="case">
+    <h3>Cap Discharge A</h3>
+    <div class="meta">converged: <b>true</b> · fan: <b>600 CFM</b> ·
+      fan static: <b class="neg">-0.275</b> → <b class="pos">+0.357</b> in.w.g</div>
+    <div class="grid">
+      <div class="col intake">
+        <h4>INTAKE SIDE <span>(negative — fan draws)</span></h4>
+        <div class="row"><span>Intake A</span><div class="track"><i style="width:25.584342673179016%"></i></div><b>100.3</b></div>
+        <div class="row"><span>Intake B</span><div class="track"><i style="width:21.969878519089132%"></i></div><b>86.1</b></div>
+      </div>
+      <div class="col discharge">
+        <h4>DISCHARGE SIDE <span>(positive — fan pushes)</span></h4>
+        <div class="row"><span>Discharge A</span><div class="track"><i style="width:0%"></i></div><b>0.0</b></div>
+        <div class="row"><span>Discharge B</span><div class="track"><i style="width:53.048750694151266%"></i></div><b>208.0</b></div>
+      </div>
+    </div>
+  </section>
+  <section class="case">
+    <h3>Cap Intake A + Discharge A</h3>
+    <div class="meta">converged: <b>true</b> · fan: <b>600 CFM</b> ·
+      fan static: <b class="neg">-0.317</b> → <b class="pos">+0.357</b> in.w.g</div>
+    <div class="grid">
+      <div class="col intake">
+        <h4>INTAKE SIDE <span>(negative — fan draws)</span></h4>
+        <div class="row"><span>Intake A</span><div class="track"><i style="width:0%"></i></div><b>0.0</b></div>
+        <div class="row"><span>Intake B</span><div class="track"><i style="width:30.202754170174888%"></i></div><b>118.4</b></div>
+      </div>
+      <div class="col discharge">
+        <h4>DISCHARGE SIDE <span>(positive — fan pushes)</span></h4>
+        <div class="row"><span>Discharge A</span><div class="track"><i style="width:0%"></i></div><b>0.0</b></div>
+        <div class="row"><span>Discharge B</span><div class="track"><i style="width:53.048750694151266%"></i></div><b>208.0</b></div>
+      </div>
+    </div>
+  </section>
+<div class="note">
+  <b>What this proves:</b> capping one intake moves its flow to the other intake and leaves the discharge side untouched;
+  capping one discharge does the mirror. The fan's static is <b class="neg">negative</b> on the intake side and
+  <b class="pos">positive</b> on the discharge side — the sign flips across the blower, which is exactly how you read the
+  direction of flow from the pressure field.
+</div>
+</body></html>

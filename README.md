@@ -97,6 +97,26 @@ air. Every edge is solved as `q = (p_from − p_to + rise)/R`, so the flow direc
   pickup pays its own entrance loss of `K·VP`, so a restrictive hood starves its own
   pickup.
 
+In **both** modes the role of an open end is decided by **which side of the fan it
+is on**, not by its position in the part list: everything upstream of the blower is
+an **intake**, everything downstream a **discharge**. Capping one end therefore
+diverts its share to the other open ends on the *same* side and leaves the other
+side alone. The pressure field shows this directly — static is **negative** on the
+intake side and **positive** on the discharge side, flipping sign across the blower.
+
+### Two-sided diversion trial
+
+`test_two_sided.ts` proves it: a blower in the middle with two intake branches
+upstream and two discharge branches downstream. Capping **Intake A** moves its flow
+to **Intake B** (86 → 118 CFM) and does not touch the discharges; capping
+**Discharge A** moves its flow to **Discharge B** (164 → 208 CFM) and does not touch
+the intakes. See `docs/two-sided-proof.html` (rendered in `docs/two-sided-proof.png`).
+
+> **Building parallel ports:** several straights stacked in **one** branch chain are
+> a **single series run with one open end** — capping it kills the whole leg. To get
+> independent parallel ports, put a **tee/wye inside the branch** for each extra
+> port. The solver warns when it sees stacked straights in a branch.
+
 A suction tee is a **merge**, not a split, so it uses a converging loss coefficient
 (see *Physics limits*). The regression is `test_suction.ts`; `examples/probe_suction.ts`
 prints the same rig solved both ways.
