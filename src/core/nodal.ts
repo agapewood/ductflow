@@ -441,16 +441,49 @@ function solveCore(parts: Part[], air: AirSettings, splitOverride?: Map<string, 
       if (!fanEdge) return 0;
       const part = fanEdge.part;
       const riseAt = (q: number) => fanStaticAt(part, q);
-      // resistance of the whole network at flow q (sum of all passive edge drops)
-      const netLoss = (q: number) => {
-        let s = 0;
+      // Resistance along the WORST real path, not a sum of every edge: a branching
+      // network's loss is the worst fan->outlet path, and summing all parallel legs
+      // (the old series-equivalent) over-counted so badly that a manifold's operating
+      // flow collapsed to a few CFM. Find the max-loss path fan-outlet as a widest
+      // path over the topology.
+      const fanIdx0 = edges.indexOf(fanEdge);
+      const pathLoss = (q: number) => {
+        const adj = new Map<number, { to: number; w: number }[]>();
         for (let j = 0; j < E; j++) {
-          if (isSource(edges[j].part)) continue;
-          s += Math.abs(hydraulicDrop(hy[j], q, rho, mu, roughnessFt).drop);
+          if (j === fanIdx0) continue;
+          // a sealed cap is a WALL: it carries no flow, so it can never be part of
+          // the path the fan pushes through. Including it made the "worst path" run
+          // through the cap's K=1e5, which priced the network at ~129,000 in.w.g and
+          // collapsed a curve fan's operating flow to a few CFM.
+          if (edges[j].part.type === 'cap' && ((edges[j].part as any).holeDiameter ?? 0) <= 0) continue;
+          const w = Math.abs(hydraulicDrop(hy[j], q, rho, mu, roughnessFt).drop);
+          (adj.get(edges[j].from) ?? adj.set(edges[j].from, []).get(edges[j].from)!).push({ to: edges[j].to, w });
+          (adj.get(edges[j].to) ?? adj.set(edges[j].to, []).get(edges[j].to)!).push({ to: edges[j].from, w });
         }
-        // include the intake entrance and a discharge exit VP so the operating flow
-        // is not over-estimated (this series-equivalent sum still over-counts
-        // parallel branches — the result is flagged as approximate below)
+        // widest path from the fan's outlet to every open node (Bellman-Ford style
+        // relaxation — small graphs, no sorting, bounded passes so it can't hang)
+        const bestP = new Map<number, number>([[fanEdge.to, 0]]);
+        const nodeIds = topo.nodes.map((nd) => nd.id);
+        for (let pass = 0; pass < nodeIds.length; pass++) {
+          let changed = false;
+          for (const id of nodeIds) {
+            const d = bestP.get(id);
+            if (d === undefined) continue;
+            for (const { to, w } of adj.get(id) ?? []) {
+              const cand = d + w;
+              if (cand > (bestP.get(to) ?? -1) + 1e-12) { bestP.set(to, cand); changed = true; }
+            }
+          }
+          if (!changed) break;
+        }
+        const openIds = new Set(topo.nodes.filter((nd) => nd.open && nd.role !== 'mouth').map((nd) => nd.id));
+        let worst = 0;
+        for (const [id, d] of bestP) if (openIds.has(id)) worst = Math.max(worst, d);
+        return worst;
+      };
+      const netLoss = (q: number) => {
+        let s = pathLoss(q);
+        // terminal losses: one intake entrance + one discharge exit VP
         const dIn = hy[0]?.dIn ?? 12;
         const dOut = hy[E - 1]?.dOut ?? 12;
         s += air.entranceK * velocityPressureInWg(velocityFpm(q, dIn), rho);
