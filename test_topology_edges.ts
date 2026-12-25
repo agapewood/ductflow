@@ -16,6 +16,7 @@
  */
 import { buildTopology } from './src/core/topology';
 import { solveNodal } from './src/core/nodal';
+import { solveNetworkFull } from './src/core/solver';
 import type { AirSettings, Part } from './src/core/types';
 
 const AIR: AirSettings = {
@@ -216,4 +217,117 @@ function audit(label: string, parts: Part[]) {
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
+
+// --- A real end cap as the last part of a BRANCH must seal that branch ----------
+// Regression: a branch declared branchEnd:'open' whose last fitting is a sealed cap
+// used to get a phantom open discharge past the cap, so the solver pushed the fan's
+// full CFM at it and diverged (bogus q, ~-7 in.w.g map). The cap must close it.
+{
+  const parts = [
+    FAN(12, 730),
+    S('in', 12, 24),
+    TEE('T', 12, 3, {
+      branch: [S('sub1', 3, 24), S('sub2', 3, 24), P({ type: 'cap', name: 'branch cap', diameter: 3, holeDiameter: 0 })],
+    }),
+    S('discharge', 12, 24),
+  ];
+  const t = buildTopology(parts, 'supply');
+  const phantomOpen = t.nodes.filter((n) => n.open && n.role !== 'mouth' && /Open discharge/i.test(n.label));
+  // the only real open discharge is the trunk tail — the branch's cap must NOT be open
+  check('branch ending in a real cap is not vented', phantomOpen.length === 1,
+    phantomOpen.map((n) => n.label).join(', '));
+  const n = solveNodal(parts, AIR);
+  check('branch-capped rig still converges & reroutes to the trunk', n.converged && Math.abs(n.q - 730) < 2,
+    `conv=${n.converged} q=${n.q.toFixed(0)}`);
+}
+
+// --- A fully sealed network must REFUSE, not report a deadheaded fan's CFM -------
+// Regression: sealed caps on both ends + a CFM-locked fan left q at the setpoint and
+// published a garbage negative pressure field (~-7 in.w.g) with converged=false.
+{
+  const parts = [
+    S('inlet', 12, 24),
+    FAN(12, 730),
+    S('straight', 12, 24),
+    P({ type: 'cap', name: 'main end cap', diameter: 12, holeDiameter: 0 }),
+  ];
+  const f = solveNetworkFull(parts, AIR);
+  check('sealed network reports zero flow', Math.abs(f.q) < 1e-6, `q=${f.q.toFixed(3)}`);
+  check('sealed network reports a flat pressure field', Math.abs(f.spMin) < 1e-9 && Math.abs(f.spMax) < 1e-9,
+    `spMin=${f.spMin.toFixed(3)} spMax=${f.spMax.toFixed(3)}`);
+  check('sealed network explains why (warning)', f.warnings.some((w) => /No steady flow/i.test(w)),
+    f.warnings.find((w) => /No steady flow/i.test(w))?.slice(0, 48) ?? 'no warning');
+}
+
+// --- A single cap with an open escape is NOT "sealed": flow reroutes ------------
+{
+  const parts = [
+    FAN(12, 800),
+    S('in', 12, 24),
+    TEE('T', 12, 4, { branch: [S('branch', 4, 24), P({ type: 'cap', name: 'branch cap', diameter: 4, holeDiameter: 0 })] }),
+    S('discharge', 12, 24),
+  ];
+  const f = solveNetworkFull(parts, AIR);
+  check('single capped branch still reroutes flow down the trunk', f.q > 700,
+    `q=${f.q.toFixed(0)}`);
+}
+
+// --- TOP-LEVEL cap + open BRANCH escape: must still flow (guard must not fire) --
+// This is the shape a broken reachability walk wrongly zeroed: a cap on the trunk
+// end, but the tee's open branch is a valid discharge.
+{
+  const parts = [
+    FAN(12, 730),
+    S('in', 12, 24),
+    TEE('T', 12, 6, { branch: [S('open branch', 6, 24)] }),
+    P({ type: 'cap', name: 'trunk cap', diameter: 12, holeDiameter: 0 }),
+  ];
+  const f = solveNetworkFull(parts, AIR);
+  check('top-level cap + open branch escape still flows', f.q > 700,
+    `q=${f.q.toFixed(0)} spMin=${f.spMin.toFixed(2)}`);
+}
+
+// --- A PRESSURE source (not a fan) with an open branch escape must still flow ---
+// The guard must seed from every SOURCE (isSource), not only fans, or it would
+// wrongly zero a pressure-driven rig that ends in a top-level cap.
+{
+  const mk = (pr: number): Part[] => [
+    P({ type: 'pressure', name: 'pressure src', diameter: 12, pressure: pr }),
+    S('in', 12, 24),
+    TEE('T', 12, 6, { branch: [S('open branch', 6, 24)] }),
+    P({ type: 'cap', name: 'trunk cap', diameter: 12, holeDiameter: 0 }),
+  ];
+  const f1 = solveNetworkFull(mk(1.0), AIR);
+  const f4 = solveNetworkFull(mk(4.0), AIR);
+  check('pressure source + open branch escape is not zeroed by the guard', f1.q > 0 && f4.q > f1.q,
+    `q(1"wg)=${f1.q.toFixed(1)} q(4"wg)=${f4.q.toFixed(1)}`);
+}
+
+// --- EXHAUST: a real cap on a declared-open branch must seal it, not vent it ------
+// The reachability guard must not misfire in suction (edges are reversed), a capped
+// pickup must stay closed, and the open pickup must still carry the fan's flow.
+{
+  const EXH: AirSettings = { ...AIR, flowMode: 'exhaust' };
+  const openDrop = S('open drop', 6, 84);
+  const cappedDrop = S('capped drop', 6, 24);
+  const parts: Part[] = [
+    S('trunkA', 12, 60),
+    TEE('Tcap', 12, 6, {
+      branch: [cappedDrop, P({ type: 'cap', name: 'drop cap', diameter: 6, holeDiameter: 0 })],
+    }),
+    S('trunk', 12, 60),
+    TEE('Topen', 12, 6, { branch: [openDrop] }),
+    FAN(12, 1200),
+    S('riser out', 18, 18),
+  ];
+  const f = solveNetworkFull(parts, EXH);
+  const be = f.branchEdges ?? [];
+  const qOf = (id: string) => Math.abs(be.find((b) => b.partId === id)?.q ?? NaN);
+  check(
+    'exhaust: capped pickup sealed, open pickup carries the fan, not zeroed',
+    f.q > 1000 && qOf(cappedDrop.id) < 1 && qOf(openDrop.id) > 1000,
+    `fan=${f.q.toFixed(0)} capped=${qOf(cappedDrop.id).toFixed(0)} open=${qOf(openDrop.id).toFixed(0)}`
+  );
+}
+
 process.exit(fail ? 1 : 0);

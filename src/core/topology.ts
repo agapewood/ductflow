@@ -158,6 +158,16 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
     prefix: string,
     isBranch: boolean     // edges here are on the suction side of the fan
   ): TopoNode => {
+    // A sealed cap as the last part of a chain is a physical wall: it closes the
+    // run no matter what `openAtEnd` (the tee's branchEnd / trunk ending) says.
+    // Without this a branch declared "open" that ends in a real end cap still got
+    // a phantom open discharge past the cap, so the solver tried to push the fan's
+    // full CFM through the cap, diverged, and reported a bogus fan flow and a
+    // ~-7 in.w.g field instead of "no flow: the run is capped".
+    const lastPart = chain[chain.length - 1];
+    const lastIsSealedCap =
+      !!lastPart && lastPart.type === 'cap' && ((lastPart as any).holeDiameter ?? 0) <= 0;
+    const effectiveOpen = openAtEnd && !lastIsSealedCap;
     let cur = startNode;
     for (let i = 0; i < chain.length; i++) {
       const part = chain[i];
@@ -354,7 +364,7 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
 
         // the main line continues from the through node — but if this is the last
         // part, its ending depends on whether the chain itself ends open or sealed.
-        if (isLast && openAtEnd) {
+        if (isLast && effectiveOpen) {
           throughNode.open = true;
           throughNode.label = `${prefix}Open discharge`;
         } else if (isLast) {
@@ -386,7 +396,7 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
       }
 
       const next = isLast
-        ? mkNode(`${prefix}${openAtEnd ? 'Open discharge' : 'Dead end'}`, openAtEnd)
+        ? mkNode(`${prefix}${effectiveOpen ? 'Open discharge' : 'Dead end'}`, effectiveOpen)
         : mkNode(`${prefix}${part.name} outlet`, false);
       edges.push({
         index: idxBase === 0 ? i : nextSynthIdx(),
@@ -395,7 +405,7 @@ export function buildTopology(parts: Part[], flowMode: 'supply' | 'exhaust' = 's
         to: rev ? cur.id : next.id,
         reversed: rev,
         openIn: false,
-        openOut: isLast && openAtEnd,
+        openOut: isLast && effectiveOpen,
       });
       cur = next;
     }

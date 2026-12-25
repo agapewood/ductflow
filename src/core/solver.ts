@@ -20,7 +20,7 @@
  * pressure profile, including negative pressure on the suction side.
  */
 
-import type { AirSettings, FanPart, Part, TeePart } from './types';
+import type { AirSettings, FanPart, Part, TeePart, WyePart } from './types';
 import { isFan, isSource } from './types';
 import {
   airDensity,
@@ -466,16 +466,77 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
   }
 
   const n = solveNodal(parts, air);
-  // A sealed cap on the only exit leaves no steady path: the fan would deadhead.
-  // Say so plainly instead of reporting a convergence failure (Grok item #3).
-  const sealedOnlyExit =
-    parts.some((p) => p.type === 'cap' && (p as any).holeDiameter <= 0) &&
-    !n.converged &&
-    n.q < 1e-6;
-  if (sealedOnlyExit) {
+  // Does a sealed cap exist ANYWHERE in the tree (trunk or any nested branch)?
+  const hasSealedCap = (() => {
+    const walk = (chain: Part[]): boolean =>
+      chain.some(
+        (p) =>
+          (p.type === 'cap' && ((p as any).holeDiameter ?? 0) <= 0) ||
+          ((p.type === 'tee' || p.type === 'wye') && walk(((p as TeePart | WyePart) as any).branch ?? []))
+      );
+    return walk(parts);
+  })();
+  // A sealed network leaves no steady path: the fan would deadhead. Detect it
+  // STRUCTURALLY — is any open discharge reachable from the source along directed
+  // edges? — because a CFM-locked fan still reports its setpoint `q` even with
+  // nowhere to blow, which defeated the old `n.q < 1e-6` test and let a stalled
+  // run show the full fan CFM against a garbage (~-7 in.w.g) pressure field.
+  //
+  // The walk must read the TOPOLOGY edges: `NodalEdgeResult` carries no from/to
+  // (they live on `TopoEdge`), so walking `n.edges` silently produced an empty
+  // adjacency and made this guard fire on every capped run.
+  const reachableOpen = !hasSealedCap
+    ? true // nothing is capped, so nothing can be sealed
+    : (() => {
+        const topo = n.topology;
+        if (!topo) return true; // no structure to contradict a converged solve
+        const adj = new Map<number, number[]>();
+        for (const e of topo.edges) {
+          const a = adj.get(e.from) ?? [];
+          a.push(e.to);
+          adj.set(e.from, a);
+        }
+        // an "escape" is any open node that air can LEAVE through — every open
+        // node except the mouth(s) the air enters by
+        const openIds = new Set(
+          topo.nodes.filter((nd) => nd.open && nd.role !== 'mouth').map((nd) => nd.id)
+        );
+        const seen = new Set<number>();
+        const stack: number[] = [];
+        // seed at every source's DOWNSTREAM node (fans and pressure sources alike;
+        // a trunk edge through the source is never reversed, so `to` is downstream)
+        for (const e of topo.edges) if (isSource(e.part)) stack.push(e.to);
+        while (stack.length) {
+          const id = stack.pop()!;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          if (openIds.has(id)) return true;
+          for (const nx of adj.get(id) ?? []) if (!seen.has(nx)) stack.push(nx);
+        }
+        return false;
+      })();
+  const sealedNetwork = hasSealedCap && (!n.converged || !reachableOpen);
+  if (sealedNetwork) {
+    // Honest report: no path for the air. Zero the flow and the field rather than
+    // publishing a deadheaded fan's setpoint against a divergent pressure solve.
     n.converged = true;
-    n.warnings = n.warnings.filter((w) => !w.includes('did not fully converge'));
-    n.warnings.push('No steady flow: the run is dead-ended by a sealed cap, so the fan has nowhere to discharge. This is a stalled/blocked system, not a solvable airflow.');
+    n.q = 0;
+    n.spMin = 0;
+    n.spMax = 0;
+    n.requiredSp = 0;
+    n.availableSp = 0;
+    n.maxVelocityFpm = 0;
+    n.totalLoss = 0;
+    for (const e of n.edges as any[]) {
+      e.q = 0; e.spIn = 0; e.spOut = 0; e.vIn = 0; e.vOut = 0; e.loss = 0; e.rise = 0;
+    }
+    for (const nd of n.nodes) nd.p = 0;
+    n.warnings = n.warnings.filter((w) => !/did not fully converge|converge/i.test(w));
+    n.warnings.push(
+      !reachableOpen
+        ? 'No steady flow: every path from the fan is sealed by an end cap, so there is no open discharge to carry the air. Open one end (or remove a cap) to get a flow.'
+        : 'No steady flow: the fan is dead-ended by a sealed cap, so it has nowhere to discharge. This is a stalled/blocked system, not a solvable airflow.'
+    );
   }
   const sys = solveNetwork(parts, air); // for system/fan curves the chart needs
 
@@ -591,8 +652,8 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
     warnings: parts.some((p) => p.type === 'tee' || p.type === 'wye')
       ? [...n.warnings, 'The system/fan curve chart is the series-equivalent shape; the reported CFM is the branched (nodal) flow.']
       : n.warnings,
-    systemCurve: sys.systemCurve,
-    fanCurve: sys.fanCurve,
+    systemCurve: sealedNetwork ? [] : sys.systemCurve,
+    fanCurve: sealedNetwork ? null : sys.fanCurve,
     operatingPoint: { q: n.q, sp: n.requiredSp },
     spMin: n.spMin,
     spMax: n.spMax,
