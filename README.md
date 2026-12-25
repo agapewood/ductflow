@@ -104,6 +104,19 @@ diverts its share to the other open ends on the *same* side and leaves the other
 side alone. The pressure field shows this directly — static is **negative** on the
 intake side and **positive** on the discharge side, flipping sign across the blower.
 
+### Placing fittings: add to intake or add to output
+
+Every fitting is added to an explicit **side of the system**:
+
+* **Add to intake** — the suction side, upstream of the blower (the fitting joins the
+  end of the suction run nearest the fan).
+* **Add to output** — the discharge side, downstream of the blower.
+
+This applies to every part, junctions included, so a tee/wye always lands on the
+side you named — there is no "add it at the end and drag it up the tree" step. A
+secondary **insert after selected** action is available for mid-run edits.
+`test_side_placement.ts` pins it for every fitting type (32 checks).
+
 ### Two-sided diversion trial
 
 `test_two_sided.ts` proves it: a blower in the middle with two intake branches

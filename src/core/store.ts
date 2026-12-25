@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { AirSettings, AxisDir, BranchEnd, Part, PartType, TeePart } from './types';
+import { isSource } from './types';
 import { defaultPart, localShape } from './network';
 
 let seq = 1;
@@ -50,6 +51,15 @@ interface Store {
    */
   branchTarget: string[];
   add: (type: PartType) => void;
+  /**
+   * Add a fitting to an explicit SIDE of the system. `intake` places it on the
+   * suction side (upstream of the source — the end nearest the source), `discharge`
+   * on the output side (downstream of the source). With no source yet, a discharge
+   * add simply appends. This is the primary placement action: the side decides
+   * which half of the run the fitting joins, so a junction never lands on the wrong
+   * side or needs dragging up the tree.
+   */
+  addToSide: (side: 'intake' | 'discharge', type: PartType) => void;
   insertAfter: (id: string, type: PartType) => void;
   update: (id: string, patch: Partial<Part>) => void;
   remove: (id: string) => void;
@@ -183,6 +193,44 @@ export const useStore = create<Store>((set, get) => ({
     const d = endDiameter(parts);
     const part = defaultPart(type, d, nextId(), nameFor(parts, type));
     set({ parts: [...parts, part], selectedId: part.id });
+  },
+
+  addToSide: (side, type) => {
+    const { parts, branchTarget } = get();
+    // A junction inside a branch is a nested tee: place it at the end of that chain.
+    if (branchTarget.length > 0) {
+      get().addBranchPart(branchTarget, type);
+      return;
+    }
+    const srcIdx = parts.findIndex((p) => isSource(p));
+    // No source yet: everything is "before" the fan. Intake means a new lead-in,
+    // discharge simply appends; either way the fitting has an upstream bore.
+    if (srcIdx < 0) {
+      if (parts.length === 0 && !['axial', 'centrifugal', 'pressure'].includes(type)) return;
+      const d = endDiameter(parts);
+      const part = defaultPart(type, d, nextId(), nameFor(parts, type));
+      if (side === 'intake') set({ parts: [part, ...parts], selectedId: part.id });
+      else set({ parts: [...parts, part], selectedId: part.id });
+      return;
+    }
+    // Add at the far end of the chosen side: intake -> immediately BEFORE the source
+    // (the end of the suction run nearest the fan); discharge -> immediately AFTER
+    // the source only if nothing follows else the end of the run.
+    let idx: number;
+    let d: number;
+    if (side === 'intake') {
+      idx = srcIdx;                                   // insert before the source
+      d = srcIdx > 0 ? localShape(parts[srcIdx - 1]).dOut : localShape(parts[srcIdx]).dIn;
+    } else {
+      idx = parts.length;                             // append at the discharge end
+      d = srcIdx + 1 <= parts.length - 1
+        ? localShape(parts[parts.length - 1]).dOut
+        : localShape(parts[srcIdx]).dOut;
+    }
+    const part = defaultPart(type, d, nextId(), nameFor(parts, type));
+    const next = [...parts];
+    next.splice(idx, 0, part);
+    set({ parts: next, selectedId: part.id });
   },
 
   insertAfter: (id, type) => {

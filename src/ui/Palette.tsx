@@ -91,17 +91,22 @@ const FITTINGS: { type: PartType; label: string; sub: string }[] = [
 ];
 
 export default function Palette() {
-  const add = useStore((s) => s.add);
+  const addToSide = useStore((s) => s.addToSide);
   const insertAfter = useStore((s) => s.insertAfter);
   const selectedId = useStore((s) => s.selectedId);
   const hasParts = useStore((s) => s.parts.length > 0);
   const branchTarget = useStore((s) => s.branchTarget);
   const parts = useStore((s) => s.parts);
-  const [mode, setMode] = useState<'end' | 'after'>('end');
+  // The SIDE decides where a new fitting joins the run — the defining placement
+  // choice, the same for every fitting. 'intake' = suction side (before the fan),
+  // 'discharge' = output side (after the fan). A mid-run "insert after selected"
+  // stays available as an explicit secondary action.
+  const [side, setSide] = useState<'intake' | 'discharge'>('discharge');
+  const [afterMode, setAfterMode] = useState(false);
 
   const place = (type: PartType) => {
-    if (mode === 'after' && selectedId) insertAfter(selectedId, type);
-    else add(type);
+    if (afterMode && selectedId) insertAfter(selectedId, type);
+    else addToSide(side, type);
   };
 
   const Btn = ({ type, label, sub }: { type: PartType; label: string; sub: string }) => {
@@ -146,18 +151,37 @@ export default function Palette() {
     <div className="panel palette">
       <div className="panel-head">
         <h2>Parts</h2>
-        <div className="seg small">
-          <button className={mode === 'end' ? 'on' : ''} onClick={() => setMode('end')}>
-            End
+      </div>
+
+      {/* WHICH SIDE of the system new fittings join. Intake = suction side (before
+          the fan); Discharge = output side (after the fan). This is the primary
+          placement choice and applies to every fitting, so a tee/wye lands on the
+          side you named instead of having to be dragged up the tree. */}
+      <div className="side-picker">
+        <div className="seg">
+          <button
+            className={!afterMode && side === 'intake' ? 'on' : ''}
+            onClick={() => { setAfterMode(false); setSide('intake'); }}
+            title="Add to the suction side — upstream of the blower"
+          >
+            Add to intake
           </button>
           <button
-            className={mode === 'after' ? 'on' : ''}
-            onClick={() => setMode('after')}
-            disabled={!selectedId}
+            className={!afterMode && side === 'discharge' ? 'on' : ''}
+            onClick={() => { setAfterMode(false); setSide('discharge'); }}
+            title="Add to the output side — downstream of the blower"
           >
-            After
+            Add to output
           </button>
         </div>
+        <button
+          className={`after-toggle ${afterMode ? 'on' : ''}`}
+          onClick={() => setAfterMode((v) => !v)}
+          disabled={!selectedId}
+          title={selectedId ? 'Insert directly after the selected fitting instead' : 'Select a fitting first'}
+        >
+          insert after selected
+        </button>
       </div>
 
       {/* WHERE new fittings go. A dropdown listing every run and branch, so the

@@ -84,6 +84,17 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; }
 .seg.four button { padding: 4px 6px; }
 .seg.bendseg button { padding: 4px 3px; font-size: 9.5px; }
 .seg.axisseg button { padding: 4px 4px; font-size: 10px; flex: 1; }
+/* which side of the system new fittings join */
+.side-picker { display: flex; flex-direction: column; gap: 6px; padding: 2px 0 6px; }
+.side-picker > .seg { display: flex; }
+.side-picker > .seg button { flex: 1; padding: 7px 6px; font-size: 12px; }
+.side-picker > .seg button.on { background: #17324d; color: #dceeff; font-weight: 600; }
+.side-picker .after-toggle {
+  background: transparent; border: 1px dashed var(--line2); border-radius: 7px;
+  color: #8798ab; font-size: 11px; padding: 4px 8px; cursor: pointer;
+}
+.side-picker .after-toggle.on { background: #2a2135; border-color: #5a4470; color: #d9c8f0; }
+.side-picker .after-toggle:disabled { opacity: 0.45; cursor: default; }
 .inlet-dir { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 
 /* ---------- layout ---------- */
