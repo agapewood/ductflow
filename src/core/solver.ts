@@ -537,6 +537,19 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
         ? 'No steady flow: every path from the fan is sealed by an end cap, so there is no open discharge to carry the air. Open one end (or remove a cap) to get a flow.'
         : 'No steady flow: the fan is dead-ended by a sealed cap, so it has nowhere to discharge. This is a stalled/blocked system, not a solvable airflow.'
     );
+    // Point out the specific trap this rig hit: a run with open INTAKE ends (e.g. a
+    // wye branch that feeds the fan) but every OUTLET sealed. The open intakes make
+    // it look like flow should go somewhere, but supply air has to leave downstream
+    // of the fan — so name the sealed outlet rather than leaving a silent freeze.
+    // Count open ends role-agnostically: any open node that is NOT a reachable
+    // downstream discharge (the destination of the walk above) is on the intake side.
+    const topoNodes = n.topology?.nodes ?? [];
+    const openCount = topoNodes.filter((nd) => nd.open).length;
+    if (openCount > 0) {
+      n.warnings.push(
+        `This run has ${openCount} open end${openCount === 1 ? '' : 's'}, but none of them is downstream of the fan — so there is no outlet for the air to leave by. In ${(air.flowMode ?? 'supply') === 'exhaust' ? 'Exhaust' : 'Supply'} mode the outlet must be a duct end on the discharge side of the fan; remove the end cap there (or open that end).`
+      );
+    }
   }
   const sys = solveNetwork(parts, air); // for system/fan curves the chart needs
 
@@ -659,6 +672,9 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
       // velocity/suction advisories; the nodal path used to drop them, so an
       // overloaded fan (e.g. 730 CFM through a 1" inlet needing ~30 in.w.g against
       // a 1.5 in.w.g blower) showed flow but never said the blower can't do it.
+      // When the run is sealed, the series solver priced the cap at K=1e5 and its
+      // "required exceeds" / suction advisories are meaningless — skip them.
+      if (sealedNetwork) return w;
       for (const x of sys.warnings) {
         if (/Required .* exceeds|above 4000 fpm|2500 fpm|Suction reaches|above 8 in/.test(x) && !w.includes(x)) w.push(x);
       }

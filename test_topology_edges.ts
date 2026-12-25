@@ -330,4 +330,24 @@ console.log(`\n${pass} passed, ${fail} failed`);
   );
 }
 
+// --- Sealed run with open ends upstream of the fan: explain, don't freeze ---------
+// The rig that looked "frozen": a wye branch before the blower (open) but every
+// duct end downstream of the fan sealed. The result must be 0 flow AND a message
+// naming the real cause (open ends, none downstream), not a bare convergence fail.
+{
+  const parts = [
+    S('inlet cone in', 12, 12),
+    TEE('pre-fan wye', 12, 7, { branch: [S('branch a', 7, 24), S('branch b', 7, 24)] }),
+    S('inlet duct', 12, 30),
+    FAN(12, 730),
+    S('out', 12, 24),
+    P({ type: 'cap', name: 'sealed outlet', diameter: 12, holeDiameter: 0 }),
+  ];
+  const f = solveNetworkFull(parts, AIR);
+  check('sealed run with open intakes reports zero flow', Math.abs(f.q) < 1e-6, `q=${f.q.toFixed(3)}`);
+  check('...and explains that no open end is downstream of the fan',
+    f.warnings.some((w) => /none of them is downstream of the fan/i.test(w)),
+    f.warnings.find((w) => /downstream of the fan/i.test(w))?.slice(0, 60) ?? 'no explanation');
+}
+
 process.exit(fail ? 1 : 0);
