@@ -832,9 +832,19 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
     });
     trunkParts.forEach(({ pp, len }) => {
       const pr = result.parts[pp.index];
+      // A sealed cap is a WALL: it has no through-flow of its own, so taking its
+      // velocityFpm (0) made the dots freeze for the whole cap+inlet-duct stretch at
+      // the start of the run. Use the velocity only when this part actually carries
+      // air; a wall contributes no particle samples at all.
+      const isWall =
+        pp.part.type === 'cap' && ((pp.part as any).holeDiameter ?? 0) <= 0;
       const v = pr?.velocityFpm ?? 0;
       const spIn = pr?.spIn ?? 0;
       const spOut = pr?.spOut ?? 0;
+      if (isWall) {
+        // skip the cap body entirely; keep cum continuous by not advancing
+        return;
+      }
       let along = 0;
       pp.shape.rings.forEach((ring, j) => {
         const p = ring.p.clone().applyMatrix4(pp.matrix);
@@ -849,6 +859,9 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
         trunkSamples.push({ p, cum: tCum, v, sp });
       });
     });
+    // Do NOT backfill velocity across dead sections: a duct behind a sealed cap
+    // genuinely carries no air, and showing dots crawling through it would be a lie.
+    // Segments with v ~ 0 simply hold their particles still (correct).
     const strands: { samples: typeof trunkSamples; total: number; q: number }[] = [];
     // points already carry their own `sp` (from recordPath); interpolate only as
     // a fallback so a real chain keeps each fitting's individual drop.
@@ -881,8 +894,18 @@ export default function Viewport({ placed, result, selectedId, onSelect, fitSign
     const pos = new Float32Array(COUNT * 3);
     const sArr = new Float32Array(COUNT);
     const strandOf = new Uint16Array(COUNT);
-    // weight by flow so the visual density tells the truth about where air goes
-    const weights = strands.map((s) => Math.max(0.001, s.q));
+    // Weight a strand by the FLOW it carries AND by how much of it actually moves:
+    // a strand that is half dead duct should not get the same dots as one that is all
+    // moving, or the dots bunch up in the still part and look like "no flow".
+    const movingLength = (s: typeof strands[number]) => {
+      let d = 0;
+      for (let i = 1; i < s.samples.length; i++) {
+        const a = s.samples[i - 1], b = s.samples[i];
+        if ((a.v + b.v) * 0.5 > 1) d += b.cum - a.cum;
+      }
+      return d;
+    };
+    const weights = strands.map((s) => Math.max(0.001, s.q * Math.max(1, movingLength(s))));
     const wSum = weights.reduce((a, b) => a + b, 0) || 1;
     let cursor = 0;
     strands.forEach((s, si) => {

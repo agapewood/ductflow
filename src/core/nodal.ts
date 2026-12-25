@@ -304,7 +304,7 @@ export function solveNodal(parts: Part[], air: AirSettings): NodalResult {
       const sameStream = Math.abs(Math.abs(br.q) - Math.abs(thr.q)) <= Math.max(0.5, 0.02 * inc);
       if (sameStream) {
         solved.warnings.push(
-          `${t.name}: all ${Math.abs(br.q).toFixed(0)} CFM passes through this junction (no split — the other side is capped or dead-ended).`
+          `${t.name}: branch is the sole inlet/outlet here (the other side is capped or dead-ended), so all ${Math.abs(br.q).toFixed(0)} CFM passes through it to the run — this is not a split.`
         );
         continue;
       }
