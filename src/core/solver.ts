@@ -649,9 +649,21 @@ export function solveNetworkFull(parts: Part[], air: AirSettings): SolveResult {
     // Chart: the system/fan curves are the series-equivalent shape (branching shifts
     // them), so we mark the operating point at the NODAL flow and warn that the drawn
     // curve ignores the split (Grok item #6). At least the dot matches the reported CFM.
-    warnings: parts.some((p) => p.type === 'tee' || p.type === 'wye')
-      ? [...n.warnings, 'The system/fan curve chart is the series-equivalent shape; the reported CFM is the branched (nodal) flow.']
-      : n.warnings,
+    warnings: (() => {
+      const w = [
+        ...(parts.some((p) => p.type === 'tee' || p.type === 'wye')
+          ? [...n.warnings, 'The system/fan curve chart is the series-equivalent shape; the reported CFM is the branched (nodal) flow.']
+          : n.warnings),
+      ];
+      // The series solver carries the "required static exceeds the fan" and the
+      // velocity/suction advisories; the nodal path used to drop them, so an
+      // overloaded fan (e.g. 730 CFM through a 1" inlet needing ~30 in.w.g against
+      // a 1.5 in.w.g blower) showed flow but never said the blower can't do it.
+      for (const x of sys.warnings) {
+        if (/Required .* exceeds|above 4000 fpm|2500 fpm|Suction reaches|above 8 in/.test(x) && !w.includes(x)) w.push(x);
+      }
+      return w;
+    })(),
     systemCurve: sealedNetwork ? [] : sys.systemCurve,
     fanCurve: sealedNetwork ? null : sys.fanCurve,
     operatingPoint: { q: n.q, sp: n.requiredSp },
