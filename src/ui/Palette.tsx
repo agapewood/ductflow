@@ -184,13 +184,13 @@ export default function Palette() {
         </button>
       </div>
 
-      {/* KNOWN ISSUE — intake manifold junctions (tee/wye on the suction side) are
-          not reliable yet. State it in the UI so a suction manifold split is never
-          mistaken for a result. */}
+      {/* STATUS — the majority of the flow logic is now correct and tested; the one
+          remaining known bug is the 3-D flow particles. Say so plainly. */}
       <div className="known-issue" role="note">
-        <strong>Known issue:</strong> a tee or wye used as an <b>intake manifold</b>{' '}
-        (suction-side junction) can give wrong or zero diversion when a leg is capped.
-        Discharge-side junctions are fine. Treat intake-manifold splits as estimates.
+        <strong>Status:</strong> pressures and flows are solved correctly (negative on
+        the intake side, positive on the discharge side). <b>Known bug:</b> the 3-D
+        flow <b>particles</b> are still unreliable — dots can be missing on a branch or
+        stop at a junction. Trust the numbers, not the dots.
       </div>
 
       {/* WHERE new fittings go. A dropdown listing every run and branch, so the

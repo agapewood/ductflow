@@ -11,6 +11,8 @@ duct surface is coloured by local static pressure, particles show flow direction
 and speed, and the right-hand panel reports the required static pressure, peak
 velocity and the fan operating point.
 
+![DuctFlow](docs/app-screenshot.png)
+
 ```
         ┌──────────────┐   source → fittings → open discharge
   fan → │ straight     │
@@ -247,26 +249,24 @@ loops/rejoins/ring mains; a branched operating point from a two-parameter curve 
 Nested branches are supported: a tee/wye may sit inside a branch to any depth
 (`test_nested.ts`). The natural next step is a loop solver for rejoins.
 
-### ⚠ Known issue: intake-manifold tees and wyes
+### Status: what is verified, what is not
 
-> **Severe, known, unfixed.** A **tee** or **wye** used as an **intake manifold**
-> junction — a junction on the *suction* side splitting one intake into several
-> parallel pickup legs — is **not reliable yet**. Flow diversion when one leg is
-> capped can be wrong or stall (zero flow), even though the same junction behaves
-> correctly on the discharge side and as a plain split.
->
-> What works today: side placement (`Add to intake` / `Add to output`), role
-> classification by fan side, and **discharge-side** junctions and diversion
-> (`test_two_sided.ts` verifies both). What does *not*: a suction-side **manifold**
-> formed by nesting intake tees to make 3+ parallel pickups off one blower. The
-> suction tee loss model is still the flagged converging approximation (see above),
-> and the intake-manifold nesting path has not been validated end to end.
->
-> **Workaround:** build intake pickups as **separate branches off the discharge-side
-> pattern that you then move**, or model the suction side as **one leg** and set each
-> pickup's diameter. Treat any intake-manifold split as an estimate, not a result.
->
-> Tracked as the open item; do not rely on intake-manifold splits for design.
+**Verified by tests (13 suites):** the solved **pressures and flows**. Static is
+negative on the intake side and positive on the discharge side, flipping sign across
+the blower; capping any port never reverses flow, raises the pressure and diverts its
+share to the other open ends on that side; a sealed system is refused rather than
+given a fake flow; a curve fan finds a realistic operating point; and every fitting
+can be placed on an explicit side (`Add to intake` / `Add to output`).
+
+**⚠ Known bug — the 3-D flow particles are unreliable.** The dots are a *rendering*
+aid only. They can be missing on a branch, stop at a junction, or show uneven
+density, even when the numbers for that duct are correct. Trust the numbers and the
+pressure colouring; do not read flow from the dots yet. This is a display defect and
+does not affect any reported value.
+
+**Still approximate:** the converging (suction) tee branch coefficient is a flagged
+constant (see *Physics limits* above), so an intake-manifold split is directionally
+right but not a calibrated result.
 
 ## License
 
